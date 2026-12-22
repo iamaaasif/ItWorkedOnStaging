@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+[ ! -d /run/systemd/system ] || systemctl daemon-reload || true
+if [ "$1" = remove ]; then
+  echo "The panel is off. Your servers and apps keep running. Its data stays in /var/lib/iwos-panel."
+fi
+if [ "$1" = purge ]; then
+  rm -rf /etc/default/iwos-panel /etc/iwos-panel
+  # The data holds the keys to every backup, so only a person deletes it.
+  [ ! -e /var/lib/iwos-panel ] || echo "Kept: /var/lib/iwos-panel and /var/backups/iwos-panel. Without them the panel's backups can't be opened."
+fi

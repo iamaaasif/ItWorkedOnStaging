@@ -37,7 +37,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
   if (!totp)
     return (
       <Box title="Set up the panel" text="This creates the owner account. It works once." onSubmit={() => act.run(async () => setTotp(await post('/setup/begin', f)))}>
-        <Field label="Setup code" hint="Printed in the panel's log when it starts."><input className="inp mono" autoComplete="off" autoFocus {...inp('token')} /></Field>
+        <Field label="Setup code" hint="Run sudo iwos-panel status on the panel's server to see it."><input className="inp mono" autoComplete="off" autoFocus {...inp('token')} /></Field>
         <Field label="Your name"><input className="inp" autoComplete="name" {...inp('name')} /></Field>
         <Field label="Email"><input className="inp" type="email" autoComplete="username" {...inp('email')} /></Field>
         <Field label="Password" hint="At least 12 characters."><input className="inp" type="password" autoComplete="new-password" minLength={12} {...inp('password')} /></Field>

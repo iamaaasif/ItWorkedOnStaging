@@ -83,8 +83,13 @@ func Open(cfg Config, log *slog.Logger) (*Panel, error) {
 	if err != nil {
 		return nil, err
 	}
+	code := filepath.Join(cfg.DataDir, "setup-code") // for iwos-panel setup and status to show
+	_ = os.Remove(code)
 	if need {
 		p.setupToken, p.setupTOTP = hex.EncodeToString(random(12)), random(20)
+		if err := os.WriteFile(code, []byte(p.setupToken+"\n"), 0o600); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := p.db.Exec("UPDATE jobs SET status='interrupted', error='the panel was restarted', finished_at=? WHERE status='running'", now()); err != nil {
 		return nil, err

@@ -1,0 +1,48 @@
+# Builds the Ubuntu packages and puts them in a release of this repository,
+# which is as private as the repository. Start it under Actions, Release, Run
+# workflow, or by pushing a tag such as v1.0.0.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as 1.0.0
+        required: true
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version || github.ref_name }}
+      IWOS_RELEASE_KEY_FILE: ${{ github.workspace }}/../release.key
+    steps:
+      - name: Release key
+        env:
+          KEY: ${{ secrets.IWOS_RELEASE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Add the secret IWOS_RELEASE_KEY first: Settings, Secrets and variables, Actions. Make it with: openssl rand -base64 32"
+            exit 1
+          fi
+          (umask 077 && printf '%s\n' "$KEY" > "$IWOS_RELEASE_KEY_FILE")
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: make web
+      - run: make test
+      - run: bash build-deb.sh "$VERSION"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${VERSION#v}" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "${VERSION#v}" --generate-notes

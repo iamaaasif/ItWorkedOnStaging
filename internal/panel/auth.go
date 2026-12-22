@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -205,7 +207,7 @@ func (p *Panel) checkSetup(r *http.Request, token string) error {
 	}
 	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(token)), []byte(p.setupToken)) != 1 {
 		p.tries.fail("setup")
-		return userErr(http.StatusForbidden, "That setup code isn't right. It is printed in the panel's log.")
+		return userErr(http.StatusForbidden, "That setup code isn't right. Run sudo iwos-panel status on the panel's server to see it.")
 	}
 	return nil
 }
@@ -254,6 +256,7 @@ func (p *Panel) handleSetup(w http.ResponseWriter, r *http.Request) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return userErr(http.StatusConflict, "The panel is already set up.")
 	}
+	_ = os.Remove(filepath.Join(p.cfg.DataDir, "setup-code"))
 	id, _ := res.LastInsertId()
 	p.audit(r.Context(), in.Name, clientIP(r), "panel.setup", in.Email, "")
 	return p.startSession(w, r, id)

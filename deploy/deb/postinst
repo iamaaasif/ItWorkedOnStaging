@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  # Settings are there after an update, or when the package comes back.
+  if [ -e /etc/default/iwos-panel ]; then
+    systemctl enable -q iwos-panel
+    systemctl restart iwos-panel
+  fi
+fi
+[ -e /etc/default/iwos-panel ] || echo "Installed. Now run: sudo iwos-panel setup"

@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web panel agent helpers test box cyberpanel e2e dev clean
+.PHONY: all web panel agent deb package helpers test box cyberpanel e2e dev clean
 all: web panel agent
 
 web:
@@ -12,6 +12,14 @@ panel:
 
 agent:
 	bash build-agent.sh '$(VERSION)'
+
+# The Ubuntu packages, in dist/: make deb VERSION=1.0.0
+deb: web
+	bash build-deb.sh '$(VERSION)'
+
+# Installs the package on clean Ubuntu 22.04 and 24.04, in Docker.
+package:
+	bash test/package.sh
 
 test:
 	go vet ./...
@@ -38,4 +46,4 @@ dev: agent
 	IWOS_ALLOW=127.0.0.1 IWOS_AGENT_HOST=127.0.0.1 go run ./cmd/iwos-panel & cd web && npm run dev
 
 clean:
-	rm -rf bin
+	rm -rf bin dist

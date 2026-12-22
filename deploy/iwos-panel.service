@@ -2,16 +2,21 @@
 Description=ItWorkedOnStaging panel
 After=network-online.target
 Wants=network-online.target
+# Written by: iwos-panel setup
+ConditionPathExists=/etc/default/iwos-panel
 
 [Service]
-ExecStart=/opt/iwos-panel/iwos-panel
+ExecStart=/usr/bin/iwos-panel serve
 EnvironmentFile=/etc/default/iwos-panel
-Environment=IWOS_DATA=/var/lib/iwos-panel IWOS_AGENT_DIR=/opt/iwos-panel
+Environment=IWOS_DATA=/var/lib/iwos-panel IWOS_AGENT_DIR=/usr/lib/iwos-panel
 DynamicUser=yes
 StateDirectory=iwos-panel
 StateDirectoryMode=0700
 Restart=always
 RestartSec=3
+# Only for listening on port 443.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -20,7 +25,6 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-CapabilityBoundingSet=
 
 [Install]
 WantedBy=multi-user.target

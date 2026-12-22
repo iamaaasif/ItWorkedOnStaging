@@ -52,27 +52,42 @@ CyberPanel says yes to some things that didn't work, so the agent looks afterwar
 
 ## Install
 
-Build it (Go 1.27, Node 22 or newer):
+You need an Ubuntu 22.04 or 24.04 server of its own for the panel; the smallest droplet will do. For a web address, point a name such as `panel.example.com` at it first (in Cloudflare: DNS only, the grey cloud).
 
-    make
+1. Download `iwos-panel_VERSION_amd64.deb` from this repository's Releases and copy it to the server. With the GitHub CLI on your own computer:
 
-Copy it to the machine that will run the panel, as root:
+       gh release download --repo iamaaasif/ItWorkedOnStaging --pattern '*_amd64.deb'
+       scp iwos-panel_*_amd64.deb root@SERVER:
 
-    mkdir -p /opt/iwos-panel
-    cp bin/iwos-panel bin/iwos-agent-linux-* /opt/iwos-panel/
-    cp deploy/iwos-panel.service /etc/systemd/system/
-    printf 'IWOS_AGENT_HOST=panel.example.com\nIWOS_ALLOW=203.0.113.4\n' > /etc/default/iwos-panel
-    systemctl daemon-reload && systemctl enable --now iwos-panel
-    journalctl -u iwos-panel | grep code=
+2. On the server:
 
-Open the panel, enter that setup code, and create the owner account with 2FA.
+       sudo apt install ./iwos-panel_*_amd64.deb
+       sudo iwos-panel setup
 
-The panel uses two ports:
+Setup asks for the address and who may open the panel, gets a Let's Encrypt certificate, starts everything and prints a setup code. Open the address, enter the code, and create the owner account with 2FA. Without a web address, setup can leave the panel reachable through SSH only.
 
 | Port | For | Who needs to reach it |
 | --- | --- | --- |
-| `127.0.0.1:8080` | The dashboard | Only your HTTPS proxy. Signing in needs HTTPS, and the proxy must pass the original `Host` header. |
-| `:8443` | Agents | Your servers, **directly**. Agents check the panel's own certificate, so a proxy such as Cloudflare's orange cloud can't sit in front. |
+| 443 | The dashboard | Everyone, so that Let's Encrypt can check the name. The panel itself turns away addresses that aren't on your list. Not used in the SSH-only setup |
+| 8443 | Agents | Your servers, **directly**. Agents check the panel's own certificate, so a proxy such as Cloudflare's orange cloud can't sit in front |
+
+### Looking after it
+
+| Command | |
+| --- | --- |
+| `sudo iwos-panel status` | Whether it runs, and where to open it |
+| `sudo iwos-panel setup` | Change the address or who may open it |
+| `sudo iwos-panel token` | Save a GitHub token for updates: fine-grained, only this repository, `Contents: Read-only` |
+| `sudo iwos-panel update` | Back up, then install the newest release if its signature is right |
+| `sudo iwos-panel backup` | Save data and settings in `/var/backups/iwos-panel`. The panel is off for a few seconds. The file opens everything, so keep it like a password |
+| `sudo iwos-panel restore FILE` | Put a backup back, here or on a new server |
+| `sudo apt remove iwos-panel` | Take the panel off. Its data stays, and your servers and apps keep running |
+
+### Making a release
+
+Once: make a key with `openssl rand -base64 32`, keep a copy in a password manager, and add it to this repository as the Actions secret `IWOS_RELEASE_KEY`. Then for each version: Actions, Release, Run workflow, and enter a number such as `1.0.0`. The packages are as private as the repository.
+
+To build them yourself (Go 1.27, Node 22 or newer): `make deb VERSION=1.0.0`, and find them in `dist/`.
 
 ### Who can reach the dashboard
 
@@ -85,12 +100,15 @@ The panel doesn't start until you say who may open it. Set one of these, or both
 
 ### Settings
 
+Setup writes them to `/etc/default/iwos-panel`. After a change by hand: `sudo systemctl restart iwos-panel`.
+
 | Variable | Default | |
 | --- | --- | --- |
 | `IWOS_AGENT_HOST` | required | Name or address the servers use to reach the panel |
+| `IWOS_HTTPS_HOST` | | Serve the dashboard on port 443 under this name, with a certificate from Let's Encrypt |
 | `IWOS_AGENT_LISTEN` | `:8443` | Where the panel listens for agents |
 | `IWOS_AGENT_PORT` | same port | If agents reach it on another port |
-| `IWOS_LISTEN` | `127.0.0.1:8080` | The dashboard |
+| `IWOS_LISTEN` | `127.0.0.1:8080`, or `:443` with a name | The dashboard. For a proxy of your own in front; it must use HTTPS and pass the original `Host` header |
 | `IWOS_DATA` | `data` | Database, keys and certificates |
 | `IWOS_AGENT_DIR` | `bin` | Folder with the agent binaries |
 | `IWOS_ALLOW` | required, unless Access is set | Addresses that may open the dashboard, such as `203.0.113.4,10.0.0.0/8` |
@@ -103,7 +121,7 @@ The panel needs to reach the internet over HTTPS: Cloudflare, Let's Encrypt, Dig
 
 ### The release key
 
-`make agent` signs the agents with a key it makes on its first run, in `~/.config/iwos/release.key` (`IWOS_RELEASE_KEY_FILE` puts it elsewhere). An agent only accepts updates signed with the key it was built with, so a broken-into panel can't push its own program to your servers. Keep a copy of the key somewhere safe and off the panel's machine, and always build with the same one. If it is lost, or for agents from before this, stop `iwos-agent` on the server and attach it again with a new install command from its page.
+Every release is signed, and agents and the `update` command only accept what is signed with the key they were built with. So a broken-into panel can't push its own program to your servers. Always build with the same key. `make deb` uses the one in `~/.config/iwos/release.key` and makes it if there is none (`IWOS_RELEASE_KEY_FILE` puts it elsewhere). If the key is lost, install the next package with `apt`, then stop `iwos-agent` on each server and attach it again with a new install command from its page.
 
 ### Tokens
 
@@ -126,7 +144,7 @@ Leave out the delete scopes of apps and databases.
 
 ### If the panel is lost
 
-The first backup destination also gets a daily backup of the panel itself: database, keys and certificates. It opens with the **recovery key** shown under Backups, so keep that key in a password manager. To bring the panel back, install it on a new machine and, before starting it:
+The first backup destination also gets a daily backup of the panel itself: database, keys and certificates. It opens with the **recovery key** shown under Backups, so keep that key in a password manager. To bring the panel back, install the package on a new server and, before `iwos-panel setup`, as root:
 
     export RESTIC_PASSWORD='the recovery key' AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
     restic -r s3:https://ENDPOINT/BUCKET/panel restore latest --target /tmp/panel
@@ -134,7 +152,7 @@ The first backup destination also gets a daily backup of the panel itself: datab
     cp -r $(dirname $(find /tmp/panel -name panel.db))/* /var/lib/iwos-panel/
     chmod -R go-rwx /var/lib/iwos-panel && rm -r /tmp/panel
 
-Point the name in `IWOS_AGENT_HOST` at the new machine and the servers reconnect by themselves. The region goes in `AWS_DEFAULT_REGION` if the storage needs one.
+Then run setup with the same name as before, point that name at the new server, and the servers reconnect by themselves. The region goes in `AWS_DEFAULT_REGION` if the storage needs one.
 
 ## How apps run
 
@@ -170,6 +188,7 @@ This covers the panel's own SQL. It can't look inside an app's code, its deploy 
     make test   # unit tests
     make cyberpanel  # against CyberPanel's own code, 3.0.5; CP_COMMIT=v2.4.4 for the older one
     make box    # the agent's work, in a real Ubuntu 24.04 in Docker (needs root)
+    make package # the Ubuntu package on clean 22.04 and 24.04: install, update, move
     make e2e    # panel and agents together, with stand-ins for DigitalOcean, Cloudflare,
                 # Let's Encrypt and S3 (needs Docker and root)
     make dev    # panel plus the UI with hot reload
