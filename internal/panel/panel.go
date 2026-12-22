@@ -24,8 +24,12 @@ type Config struct {
 	AgentDir   string // folder with the iwos-agent-linux-* binaries
 	Allow      []netip.Prefix
 	TrustProxy []netip.Prefix
-	DOBase     string // for tests
 	Version    string
+
+	// Where the services are. Only tests change these.
+	DOBase, CFBase, ACMEDir string
+	DNS                     string // resolver to ask, host:port
+	PrivateIPs              bool   // allow pointing domains at private addresses
 }
 
 type Panel struct {
@@ -41,9 +45,12 @@ type Panel struct {
 
 	ctx     context.Context
 	stop    context.CancelFunc
+	opened  time.Time
 	wg      sync.WaitGroup
 	jobMu   sync.Mutex
 	jobStop map[int64]context.CancelFunc
+	jobDone map[int64]chan struct{}
+	turns   sync.Map // server id -> chan struct{}, so one server makes one backup at a time
 
 	setupToken string
 	setupTOTP  []byte
@@ -54,7 +61,7 @@ func Open(cfg Config, log *slog.Logger) (*Panel, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, err
 	}
-	p := &Panel{Log: log, cfg: cfg, jobStop: map[int64]context.CancelFunc{}}
+	p := &Panel{Log: log, cfg: cfg, opened: time.Now(), jobStop: map[int64]context.CancelFunc{}, jobDone: map[int64]chan struct{}{}}
 	p.ctx, p.stop = context.WithCancel(context.Background())
 	p.bus.subs = map[chan event]func(string) bool{}
 	p.hub.links = map[string]*link{}
@@ -85,6 +92,9 @@ func Open(cfg Config, log *slog.Logger) (*Panel, error) {
 	}
 	p.background(p.clean, time.Hour)
 	p.background(p.refreshDO, time.Minute)
+	p.background(p.renewCerts, 10*time.Minute)
+	p.background(p.runPlans, time.Minute)
+	p.background(p.tellAlerts, time.Minute)
 	return p, nil
 }
 
@@ -121,6 +131,9 @@ func (p *Panel) clean(ctx context.Context) error {
 	t := now()
 	const day = 86400
 	purge := t - wire.TrashDays*day
+	if err := p.purgeApps(ctx, purge); err != nil {
+		return err
+	}
 	for _, q := range []struct {
 		sql string
 		arg int64
@@ -128,13 +141,62 @@ func (p *Panel) clean(ctx context.Context) error {
 		{"DELETE FROM sessions WHERE created_at<?", t - int64(sessionLife.Seconds())},
 		{"DELETE FROM confirms WHERE expires_at<?", t},
 		{"DELETE FROM jobs WHERE status<>'running' AND finished_at<?", t - 90*day},
-		{"DELETE FROM env_vars WHERE app_id IN (SELECT id FROM apps WHERE deleted_at>0 AND deleted_at<?)", purge},
-		{"DELETE FROM env_history WHERE app_id IN (SELECT id FROM apps WHERE deleted_at>0 AND deleted_at<?)", purge},
-		{"DELETE FROM apps WHERE deleted_at>0 AND deleted_at<?", purge},
 	} {
 		if _, err := p.db.ExecContext(ctx, q.sql, q.arg); err != nil {
 			return fmt.Errorf("clean: %w", err)
 		}
 	}
 	return nil
+}
+
+// purgeApps forgets apps whose time in the trash is over. Their backups stay
+// until someone deletes those.
+func (p *Panel) purgeApps(ctx context.Context, before int64) error {
+	gone, err := p.apps(ctx, "a.deleted_at>0 AND a.deleted_at<?", before)
+	if err != nil {
+		return err
+	}
+	for _, a := range gone {
+		ds, err := p.domains(ctx, "d.app_id=?", a.ID)
+		if err != nil {
+			return err
+		}
+		for i := range ds {
+			if err = p.dropDomain(ctx, &ds[i]); err != nil {
+				break
+			}
+		}
+		if err != nil { // tried again in an hour
+			p.Log.Warn("a deleted app's domain is still there", "app", a.Name, "err", err)
+			continue
+		}
+		if err := p.forgetApps(ctx, "id=?", a.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// forgetApps removes everything the panel knows about some apps. where is
+// always a constant from this package.
+func (p *Panel) forgetApps(ctx context.Context, where string, arg any) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	which := "(SELECT id FROM apps WHERE " + where + ")"
+	for _, q := range []string{
+		"DELETE FROM env_vars WHERE app_id IN " + which,
+		"DELETE FROM env_history WHERE app_id IN " + which,
+		"DELETE FROM plans WHERE kind='app' AND app_id IN " + which,
+		"UPDATE snapshots SET app_id=0 WHERE kind='app' AND app_id IN " + which, // the number may be used again
+		"DELETE FROM domains WHERE app_id<>0 AND app_id IN " + which,
+		"DELETE FROM apps WHERE " + where,
+	} {
+		if _, err := tx.Exec(q, arg); err != nil {
+			return fmt.Errorf("forget apps: %w", err)
+		}
+	}
+	return tx.Commit()
 }

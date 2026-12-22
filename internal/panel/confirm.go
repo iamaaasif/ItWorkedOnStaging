@@ -50,6 +50,22 @@ var destroyers map[string]destroyer
 func init() {
 	destroyers = map[string]destroyer{
 		"app.delete":       {previewAppDelete, runAppDelete},
+		"backup.delete":    {previewBackupDelete, runBackupDelete},
+		"backup.restore":   {previewBackupRestore, runBackupRestore},
+		"database.remove":  {previewDatabaseRemove, runDatabaseRemove},
+		"domain.remove":    {previewDomainRemove, runDomainRemove},
+		"domain.takeover":  {previewTakeover, runTakeover},
+		"droplet.destroy":  {previewDropletDestroy, runDropletDestroy},
+		"droplet.restore":  {previewSnapshotRestore, runSnapshotRestore},
+		"mail.alias":       {previewAliasDelete, runAliasDelete},
+		"mail.box":         {previewBoxDelete, runBoxDelete},
+		"mail.domain":      {previewMailDomainDelete, runMailDomainDelete},
+		"mail.queue":       {previewQueueDelete, runQueueDelete},
+		"mail.takeover":    {previewMailTakeover, runMailTakeover},
+		"plan.delete":      {previewPlanDelete, runPlanDelete},
+		"server.manage":    {previewManage, runManage},
+		"server.reboot":    {previewReboot, runReboot},
+		"store.remove":     {previewStoreRemove, runStoreRemove},
 		"app.unprotect":    {previewAppUnprotect, runAppUnprotect},
 		"file.delete":      {previewFileDelete, runFileDelete},
 		"product.delete":   {previewProductDelete, runProductDelete},
@@ -165,7 +181,11 @@ func previewAppDelete(p *Panel, ctx context.Context, target string) (*Preview, e
 		pv.Block = a.Name + " is protected. Remove the protection first."
 		return pv, nil
 	}
-	if _, ok := p.hub.get(a.ServerID); !ok {
+	sv, err := p.server(ctx, a.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	if !sv.Online && sv.Destroyed == 0 {
 		pv.Block = a.Server + " is offline, so the app can't be stopped there."
 		return pv, nil
 	}
@@ -182,6 +202,36 @@ func previewAppDelete(p *Panel, ctx context.Context, target string) (*Preview, e
 	}
 	pv.Notes = []string{fmt.Sprintf("It stops straight away. Everything stays in the trash for %d days and can be restored in one click.", wire.TrashDays),
 		"Nothing in Git, DigitalOcean or Cloudflare is touched."}
+	ds, err := p.domains(ctx, "d.app_id=?", a.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range ds {
+		pv.Goes = append(pv.Goes, d.Host+" stops answering")
+	}
+	if len(ds) > 0 {
+		pv.Notes[1] = fmt.Sprintf("Nothing in Git or DigitalOcean is touched. The DNS records go after the %d days.", wire.TrashDays)
+	}
+	dbs, err := p.databases(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range dbs {
+		if d.Cluster == "" {
+			pv.Goes = append(pv.Goes, "Its database "+d.Name)
+		} else {
+			pv.Notes = append(pv.Notes, "The database "+d.Name+" stays in "+d.ClusterName+".")
+		}
+	}
+	last, err := p.lastBackup(ctx, a.ID)
+	if err != nil {
+		return nil, err
+	}
+	if last == nil {
+		pv.Notes = append(pv.Notes, "It has no backup, so after that it is gone for good.")
+	} else {
+		pv.Notes = append(pv.Notes, "Its latest backup is from "+when(last.At)+". Backups stay until you delete them.")
+	}
 	return pv, nil
 }
 
@@ -196,6 +246,12 @@ func runAppDelete(p *Panel, ctx context.Context, s *session, target string) (*Jo
 	return p.start(Job{Kind: "delete", Title: "Move " + a.Name + " to the trash", AppID: a.ID, ServerID: a.ServerID, By: s.Name},
 		func(ctx context.Context, out func(wire.Progress)) error {
 			out(wire.Progress{Step: "Move to trash"})
+			if sv, err := p.server(ctx, a.ServerID); err != nil {
+				return err
+			} else if sv.Destroyed != 0 { // nothing is left there to move
+				_, err := p.db.Exec("UPDATE apps SET deleted_at=? WHERE id=?", now(), a.ID)
+				return err
+			}
 			if err := p.call(ctx, a.ServerID, wire.OpAppTrash, wire.AppRef{App: a.Name}, nil, nil); err != nil {
 				return err
 			}
@@ -320,6 +376,14 @@ func previewServerRemove(p *Panel, ctx context.Context, target string) (*Preview
 	if err != nil {
 		return nil, err
 	}
+	var domains int
+	if err := p.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM domains WHERE server_id=?)+(SELECT count(*) FROM mail_servers WHERE server_id=?)", sv.ID, sv.ID).Scan(&domains); err != nil {
+		return nil, err
+	}
+	if domains > 0 && sv.Destroyed == 0 {
+		pv.Block = sv.Name + " still has domains or mail set up here. Remove those first, so their settings aren't lost by surprise."
+		return pv, nil
+	}
 	pv.Goes = []string{"The panel's link to " + sv.Name + "; its agent is refused from then on"}
 	for _, a := range trashed {
 		pv.Goes = append(pv.Goes, "The trashed app "+a.Name+" can no longer be restored from the panel")
@@ -329,15 +393,21 @@ func previewServerRemove(p *Panel, ctx context.Context, target string) (*Preview
 }
 
 func runServerRemove(p *Panel, ctx context.Context, s *session, target string) (*Job, error) {
+	if err := p.forgetApps(ctx, "server_id=?", target); err != nil {
+		return nil, err
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	for _, q := range []string{
-		"DELETE FROM env_vars WHERE app_id IN (SELECT id FROM apps WHERE server_id=?)",
-		"DELETE FROM env_history WHERE app_id IN (SELECT id FROM apps WHERE server_id=?)",
-		"DELETE FROM apps WHERE server_id=?",
+		"DELETE FROM domains WHERE server_id=?",
+		"DELETE FROM mailboxes WHERE server_id=?",
+		"DELETE FROM mail_aliases WHERE server_id=?",
+		"DELETE FROM mail_domains WHERE server_id=?",
+		"DELETE FROM mail_servers WHERE server_id=?",
+		"DELETE FROM plans WHERE server_id=?",
 		"DELETE FROM servers WHERE id=?",
 	} {
 		if _, err := tx.Exec(q, target); err != nil {

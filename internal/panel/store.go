@@ -21,8 +21,11 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed schema2.sql
+var schema2 string
+
 // migrations run in order, once each. Only ever append.
-var migrations = []string{schema}
+var migrations = []string{schema, schema2}
 
 func openDB(file string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+file+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate")
@@ -80,11 +83,15 @@ func unseal(a cipher.AEAD, box, context []byte) ([]byte, error) {
 	return a.Open(nil, box[:a.NonceSize()], box[a.NonceSize():], context)
 }
 
-func openVault(db *sql.DB, dir string) (*vault, error) {
-	file := os.Getenv("IWOS_MASTER_KEY_FILE")
-	if file == "" {
-		file = filepath.Join(dir, "master.key")
+func masterKeyFile(dir string) string {
+	if f := os.Getenv("IWOS_MASTER_KEY_FILE"); f != "" {
+		return f
 	}
+	return filepath.Join(dir, "master.key")
+}
+
+func openVault(db *sql.DB, dir string) (*vault, error) {
+	file := masterKeyFile(dir)
 	var wrapped []byte
 	err := db.QueryRow("SELECT value FROM settings WHERE key='data_key'").Scan(&wrapped)
 	fresh := errors.Is(err, sql.ErrNoRows)

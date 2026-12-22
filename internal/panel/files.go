@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"time"
 
@@ -121,11 +122,8 @@ func (p *Panel) handleFileDownload(w http.ResponseWriter, r *http.Request, s *se
 		return err
 	}
 	p.log(r, s, "file.download", a.Name, wire.CleanRel(name))
-	h := w.Header()
-	h.Set("Content-Type", "application/octet-stream")
-	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(wire.CleanRel(name))}))
-	h.Set("Content-Length", strconv.FormatInt(c.Size, 10))
-	h.Set("Cache-Control", "no-store")
+	attachment(w, path.Base(wire.CleanRel(name)))
+	w.Header().Set("Content-Length", strconv.FormatInt(c.Size, 10))
 	rc := http.NewResponseController(w)
 	size, sent := c.Size, int64(0)
 	for {
@@ -225,4 +223,107 @@ func (p *Panel) handleTrashRestore(w http.ResponseWriter, r *http.Request, s *se
 	}
 	p.log(r, s, "file.restore", a.Name, t.Path)
 	return reply(w, t)
+}
+
+func attachment(w http.ResponseWriter, name string) {
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	h.Set("Cache-Control", "no-store")
+}
+
+// streamFile passes on a download that a server makes as it goes.
+func (p *Panel) streamFile(w http.ResponseWriter, r *http.Request, name, server, op string, in any) error {
+	rc := http.NewResponseController(w)
+	started := false
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	err := p.call(ctx, server, op, in, nil, func(b json.RawMessage) {
+		var piece wire.Bytes
+		if json.Unmarshal(b, &piece) != nil {
+			return
+		}
+		if !started {
+			attachment(w, name)
+			started = true
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(time.Minute))
+		if _, err := w.Write(piece.Data); err != nil {
+			cancel()
+		}
+	})
+	switch {
+	case err == nil && !started:
+		attachment(w, name)
+	case err != nil && started:
+		p.Log.Warn("download cut off", "name", name, "err", err)
+		panic(http.ErrAbortHandler) // so the browser knows it is incomplete
+	}
+	return err
+}
+
+func (p *Panel) handleFileZip(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	dir := wire.CleanRel(r.URL.Query().Get("path"))
+	name := path.Base(dir)
+	if dir == "." {
+		name = a.Name
+	}
+	p.log(r, s, "file.download", a.Name, dir+" as a zip")
+	return p.streamFile(w, r, name+".zip", a.ServerID, wire.OpFileZip, wire.FileRef{App: a.Name, Path: dir})
+}
+
+func (p *Panel) handleFileUnzip(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	in, err := decode[struct{ Path string }](r)
+	if err != nil {
+		return err
+	}
+	var to string
+	if err := p.within(r.Context(), 100*time.Second, a.ServerID, wire.OpFileUnzip, wire.FileRef{App: a.Name, Path: in.Path}, &to); err != nil {
+		return err
+	}
+	p.log(r, s, "file.unzip", a.Name, wire.CleanRel(in.Path))
+	return reply(w, map[string]string{"path": to})
+}
+
+const maxImage = 8 << 20
+
+// handleFileImage shows a picture. Only real pictures get through, judged by
+// their content, and SVG doesn't count because it can hold scripts.
+func (p *Panel) handleFileImage(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	req := wire.FileRead{App: a.Name, Path: r.URL.Query().Get("path"), Limit: filePiece}
+	var b []byte
+	for {
+		var c wire.FileChunk
+		if err := p.quick(r.Context(), a.ServerID, wire.OpFileRead, req, &c); err != nil {
+			return err
+		}
+		if c.Size > maxImage {
+			return userErr(http.StatusConflict, "Pictures up to 8 MB are shown here. Download bigger ones.")
+		}
+		b = append(b, c.Data...)
+		if int64(len(b)) >= c.Size || len(c.Data) == 0 {
+			break
+		}
+		req.Offset = int64(len(b))
+	}
+	kind := http.DetectContentType(b)
+	if !slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon"}, kind) {
+		return userErr(400, "That isn't a picture the panel can show.")
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
+	return nil
 }

@@ -99,7 +99,11 @@ func (p *Panel) call(ctx context.Context, server, op string, in, out any, chunk 
 }
 
 func (p *Panel) quick(ctx context.Context, server, op string, in, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	return p.within(ctx, 30*time.Second, server, op, in, out)
+}
+
+func (p *Panel) within(ctx context.Context, limit time.Duration, server, op string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	err := p.call(ctx, server, op, in, out, nil)
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -323,17 +327,20 @@ type Server struct {
 	Metrics   *wire.Metrics `json:"metrics"`
 	Apps      int           `json:"apps"`
 	Droplet   *Droplet      `json:"droplet"`
+	DropletID int64         `json:"dropletId"`
+	Destroyed int64         `json:"destroyed"`
+	Outdated  bool          `json:"outdated"` // the panel has another version of the agent
 }
 
 func (p *Panel) servers(ctx context.Context, id string) ([]Server, error) {
 	list, err := rows(ctx, p.db, func(r *sql.Rows, s *Server) error {
 		var hello, serial string
-		if err := r.Scan(&s.ID, &s.Name, &s.Protected, &s.IP, &hello, &serial, &s.Seen, &s.Created, &s.Apps); err != nil {
+		if err := r.Scan(&s.ID, &s.Name, &s.Protected, &s.IP, &hello, &serial, &s.Seen, &s.Created, &s.DropletID, &s.Destroyed, &s.Apps); err != nil {
 			return err
 		}
 		s.Enrolled = serial != ""
 		return json.Unmarshal([]byte(hello), &s.Hello)
-	}, `SELECT id,name,protected,ip,hello,cert_serial,seen_at,created_at,
+	}, `SELECT id,name,protected,ip,hello,cert_serial,seen_at,created_at,droplet_id,destroyed_at,
 		(SELECT count(*) FROM apps WHERE server_id=servers.id AND deleted_at=0) FROM servers WHERE ?='' OR id=? ORDER BY name`, id, id)
 	if err != nil {
 		return nil, err
@@ -342,7 +349,11 @@ func (p *Panel) servers(ctx context.Context, id string) ([]Server, error) {
 		if l, ok := p.hub.get(list[i].ID); ok {
 			list[i].Online, list[i].Metrics = true, l.metrics
 		}
-		list[i].Droplet = p.dropletByIP(list[i].IP)
+		s := &list[i]
+		if s.Destroyed == 0 {
+			s.Droplet = p.dropletOf(s)
+		}
+		s.Outdated = s.Online && p.cfg.Version != "" && s.Hello.Version != p.cfg.Version
 	}
 	return list, nil
 }

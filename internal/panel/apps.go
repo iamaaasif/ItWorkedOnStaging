@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -262,62 +263,213 @@ type appInput struct {
 	ServerID    string       `json:"serverId"`
 	Environment string       `json:"environment"`
 	Spec        wire.AppSpec `json:"spec"`
+	Database    string       `json:"database"`  // empty, "local", or a cluster's ID
+	Domain      *domainInput `json:"domain"`    // the address to put it on, if known
+	WordPress   *wpInput     `json:"wordpress"` // needed for WordPress
+}
+
+type wpInput struct {
+	Title    string `json:"title"`
+	User     string `json:"user"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 func trimSpec(s *wire.AppSpec) {
-	for _, f := range []*string{&s.Name, &s.Node, &s.Repo, &s.Branch, &s.Install, &s.Build, &s.Start, &s.HealthPath} {
+	for _, f := range []*string{&s.Name, &s.Node, &s.Repo, &s.Branch, &s.Install, &s.Build, &s.Start, &s.HealthPath, &s.Public} {
 		*f = strings.TrimSpace(*f)
+	}
+	if s.Kind == wire.KindWordPress {
+		s.Repo = ""
+	}
+	if !s.UsesPHP() {
+		s.PHP = ""
 	}
 }
 
-const firstPort = 4100
+// direct says that an app has no releases: its files are edited in place.
+func (a *App) direct() bool { return !a.Spec.IsNode() && !a.Spec.FromGit() }
+
+// noReleases is direct, in SQL.
+const noReleases = "(json_extract(spec,'$.kind') IN ('wordpress','php','static') AND coalesce(json_extract(spec,'$.repo'),'')='')"
+
+const (
+	firstPort = 4100
+	wait3     = 3 * time.Minute // for operations that may install a package
+)
+
+// createApp saves a new app. Setting it up on its server comes after.
+func (p *Panel) createApp(ctx context.Context, in *appInput) (*App, error) {
+	in.Spec.Name = in.Name
+	trimSpec(&in.Spec)
+	in.Spec.Port = firstPort
+	if err := in.Spec.Validate(); err != nil {
+		return nil, userErr(400, sentence(err))
+	}
+	if in.Environment != "production" && in.Environment != "staging" {
+		return nil, userErr(400, "Pick production or staging.")
+	}
+	if _, err := p.product(ctx, in.ProductID); err != nil {
+		return nil, userErr(400, "Pick a product.")
+	}
+	sv, err := p.server(ctx, in.ServerID)
+	if err != nil {
+		return nil, userErr(400, "Pick a server.")
+	}
+	if err := p.manageable(sv); err != nil {
+		return nil, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if in.Spec.Port, err = nextPort(tx, sv.ID); err != nil {
+		return nil, err
+	}
+	spec, _ := json.Marshal(in.Spec)
+	res, err := tx.Exec("INSERT INTO apps(name,product_id,server_id,environment,spec,port,protected,created_at) VALUES(?,?,?,?,?,?,?,?)",
+		in.Spec.Name, in.ProductID, sv.ID, in.Environment, string(spec), in.Spec.Port, in.Environment == "production", now())
+	if err != nil {
+		return nil, unique(err, "There is already an app with that name, maybe in the trash.")
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return p.app(ctx, id)
+}
+
+// nextPort finds room for an app; each takes two ports. The unique index backs
+// this up.
+func nextPort(tx *sql.Tx, server string) (port int, err error) {
+	err = tx.QueryRow("SELECT coalesce(max(port)+2, ?) FROM apps WHERE server_id=?", firstPort, server).Scan(&port)
+	return
+}
 
 func (p *Panel) handleAppAdd(w http.ResponseWriter, r *http.Request, s *session) error {
 	in, err := decode[appInput](r)
 	if err != nil {
 		return err
 	}
-	in.Spec.Name = in.Name
-	trimSpec(&in.Spec)
-	in.Spec.Port = firstPort
-	if err := in.Spec.Validate(); err != nil {
-		return userErr(400, sentence(err))
+	if in.Database != "" && in.Database != "local" && !reUUID.MatchString(in.Database) {
+		return userErr(400, "Pick a database.")
 	}
-	if in.Environment != "production" && in.Environment != "staging" {
-		return userErr(400, "Pick production or staging.")
+	wp := in.Spec.Kind == wire.KindWordPress
+	if wp {
+		if in.WordPress == nil || in.Domain == nil || in.Database == "" {
+			return userErr(400, "WordPress needs a domain, a database and a first user.")
+		}
+		// Checked here so a mistake shows in the form, not halfway through a job.
+		check := in.Spec
+		check.Name, check.Port = strings.TrimSpace(in.Name), firstPort
+		try := wire.AppSetup{Spec: check, URL: "https://" + cleanHost(in.Domain.Host), Title: in.WordPress.Title, User: in.WordPress.User, Email: in.WordPress.Email, Password: in.WordPress.Password,
+			DB: wire.Database{Engine: "mysql", Name: "check", User: "check", Password: "check"}}
+		if err := try.Validate(); err != nil {
+			return userErr(400, sentence(err))
+		}
 	}
-	if _, err := p.product(r.Context(), in.ProductID); err != nil {
-		return userErr(400, "Pick a product.")
+	if in.Domain != nil {
+		h := cleanHost(in.Domain.Host)
+		if !wire.ValidHost(h) {
+			return userErr(400, "That isn't a valid domain name.")
+		}
+		if l, err := p.domains(r.Context(), "d.host=?", h); err != nil {
+			return err
+		} else if len(l) > 0 {
+			return userErr(http.StatusConflict, h+" is already used in the panel.")
+		}
 	}
-	sv, err := p.server(r.Context(), in.ServerID)
-	if err != nil {
-		return userErr(400, "Pick a server.")
-	}
-	tx, err := p.db.BeginTx(r.Context(), nil)
+	a, err := p.createApp(r.Context(), &in)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	// Each app takes two ports. The unique index backs this up.
-	if err := tx.QueryRow("SELECT coalesce(max(port)+2, ?) FROM apps WHERE server_id=?", firstPort, sv.ID).Scan(&in.Spec.Port); err != nil {
-		return err
-	}
-	spec, _ := json.Marshal(in.Spec)
-	res, err := tx.Exec("INSERT INTO apps(name,product_id,server_id,environment,spec,port,protected,created_at) VALUES(?,?,?,?,?,?,?,?)",
-		in.Spec.Name, in.ProductID, sv.ID, in.Environment, string(spec), in.Spec.Port, in.Environment == "production", now())
+	p.log(r, s, "app.add", a.Name, in.Environment+" on "+a.Server)
+	ip := clientIP(r)
+	job, err := p.start(Job{Kind: "setup", Title: "Set up " + a.Name, AppID: a.ID, ServerID: a.ServerID, By: s.Name},
+		func(ctx context.Context, out func(wire.Progress)) error {
+			return p.setupApp(ctx, a, in, s.Name, ip, out)
+		})
 	if err != nil {
-		return unique(err, "There is already an app with that name, maybe in the trash.")
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
-	id, _ := res.LastInsertId()
-	p.log(r, s, "app.add", in.Spec.Name, in.Environment+" on "+sv.Name)
-	out := map[string]any{"id": id, "warning": ""}
-	if err := p.provision(r.Context(), id); err != nil {
-		out["warning"] = "The app is saved, but the server couldn't prepare it: " + err.Error()
+	return reply(w, map[string]any{"id": a.ID, "job": job})
+}
+
+// setupApp does everything a new app needs on its server, up to the point where
+// it can be deployed, or for WordPress, used.
+func (p *Panel) setupApp(ctx context.Context, a *App, in appInput, who, ip string, out func(wire.Progress)) error {
+	if err := p.prepare(ctx, a, out); err != nil {
+		return err
 	}
-	return reply(w, out)
+	if in.Database != "" {
+		if err := p.addDatabase(ctx, a, strings.TrimPrefix(in.Database, "local"), who, ip, false, out); err != nil {
+			return err
+		}
+	}
+	if a.Spec.Kind == wire.KindWordPress {
+		dbs, err := p.databases(ctx, a.ID)
+		if err != nil {
+			return err
+		}
+		env, err := p.effectiveEnv(ctx, a)
+		if err != nil {
+			return err
+		}
+		set := wire.AppSetup{Spec: a.Spec, Env: env, DB: dbs[0].wire(), URL: siteURL(in.Domain), Title: in.WordPress.Title, User: in.WordPress.User, Email: in.WordPress.Email, Password: in.WordPress.Password}
+		if err := p.call(ctx, a.ServerID, wire.OpAppSetup, set, nil, progress(out)); err != nil {
+			return err
+		}
+	}
+	if in.Domain != nil {
+		d := *in.Domain
+		d.Kind, d.AppID = "app", a.ID
+		id, err := p.addDomain(ctx, d)
+		if err != nil {
+			return err
+		}
+		return p.setupDomain(ctx, id, out)
+	}
+	if a.direct() { // nothing is deployed, so switch it on now
+		return p.call(ctx, a.ServerID, wire.OpAppActivate, wire.Activate{Spec: a.Spec}, nil, progress(out))
+	}
+	return nil
+}
+
+func siteURL(d *domainInput) string {
+	if d.DNS == "auto" {
+		return "https://" + cleanHost(d.Host)
+	}
+	return "http://" + cleanHost(d.Host)
+}
+
+// prepare gives an app its user, folders and key, after installing what its
+// kind needs.
+func (p *Panel) prepare(ctx context.Context, a *App, out func(wire.Progress)) error {
+	want := wire.Stack{Nginx: !a.Spec.IsNode()}
+	if a.Spec.UsesPHP() {
+		want.PHP = []string{a.Spec.PHP}
+	}
+	if err := p.ensureStack(ctx, a.ServerID, want, out); err != nil {
+		return err
+	}
+	return step(out, "Folders and deploy key", func(func(string)) error { return p.provision(ctx, a.ID) })
+}
+
+// ensureStack installs what is missing on a server.
+func (p *Panel) ensureStack(ctx context.Context, server string, want wire.Stack, out func(wire.Progress)) error {
+	var have wire.Stack
+	if err := p.quick(ctx, server, wire.OpStackInfo, nil, &have); err != nil {
+		return err
+	}
+	missing := want.Nginx && !have.Nginx || want.MariaDB && !have.MariaDB || want.Redis && !have.Redis
+	for _, v := range want.PHP {
+		missing = missing || !slices.Contains(have.PHP, v)
+	}
+	if !missing {
+		return nil
+	}
+	return p.call(ctx, server, wire.OpStackInstall, wire.StackInstall{Stack: want}, nil, progress(out))
 }
 
 func sentence(err error) string {
@@ -331,7 +483,7 @@ func (p *Panel) provision(ctx context.Context, id int64) error {
 		return err
 	}
 	var res wire.ProvisionResult
-	if err := p.quick(ctx, a.ServerID, wire.OpAppProvision, a.Spec, &res); err != nil {
+	if err := p.within(ctx, wait3, a.ServerID, wire.OpAppProvision, a.Spec, &res); err != nil {
 		return err
 	}
 	_, err = p.db.ExecContext(ctx, "UPDATE apps SET deploy_key=? WHERE id=?", res.DeployKey, id)
@@ -343,11 +495,16 @@ func (p *Panel) handleAppProvision(w http.ResponseWriter, r *http.Request, s *se
 	if err != nil {
 		return err
 	}
-	if err := p.provision(r.Context(), a.ID); err != nil {
+	if err := p.busy(r.Context(), a.ID); err != nil {
+		return err
+	}
+	job, err := p.start(Job{Kind: "setup", Title: "Prepare " + a.Server + " for " + a.Name, AppID: a.ID, ServerID: a.ServerID, By: s.Name},
+		func(ctx context.Context, out func(wire.Progress)) error { return p.prepare(ctx, a, out) })
+	if err != nil {
 		return err
 	}
 	p.log(r, s, "app.provision", a.Name, a.Server)
-	return reply(w, nil)
+	return reply(w, job)
 }
 
 func (p *Panel) handleAppEdit(w http.ResponseWriter, r *http.Request, s *session) error {
@@ -359,7 +516,7 @@ func (p *Panel) handleAppEdit(w http.ResponseWriter, r *http.Request, s *session
 	if err != nil {
 		return err
 	}
-	in.Name, in.Port = a.Name, a.Spec.Port // fixed for the life of the app
+	in.Name, in.Port, in.Kind = a.Name, a.Spec.Port, a.Spec.Kind // fixed for the life of the app
 	trimSpec(&in)
 	if err := in.Validate(); err != nil {
 		return userErr(400, sentence(err))
@@ -369,7 +526,31 @@ func (p *Panel) handleAppEdit(w http.ResponseWriter, r *http.Request, s *session
 		return err
 	}
 	p.log(r, s, "app.edit", a.Name, "settings")
-	return reply(w, nil)
+	old := a.Spec
+	a.Spec = in
+	if in.IsNode() || a.Live == "" && !a.direct() || p.busy(r.Context(), a.ID) != nil {
+		return reply(w, nil) // applies at the next restart or deploy
+	}
+	job, err := p.start(Job{Kind: "restart", Title: "Apply the settings of " + a.Name, AppID: a.ID, ServerID: a.ServerID, By: s.Name},
+		func(ctx context.Context, out func(wire.Progress)) error {
+			if in.PHP != old.PHP {
+				if err := p.ensureStack(ctx, a.ServerID, wire.Stack{PHP: []string{in.PHP}}, out); err != nil {
+					return err
+				}
+			}
+			env, err := p.effectiveEnv(ctx, a)
+			if err != nil {
+				return err
+			}
+			if err := p.call(ctx, a.ServerID, wire.OpAppActivate, wire.Activate{Spec: a.Spec, Env: env}, nil, progress(out)); err != nil {
+				return err
+			}
+			return p.reapply(ctx, a.ID)
+		})
+	if err != nil {
+		return err
+	}
+	return reply(w, job)
 }
 
 func (p *Panel) handleAppProtect(w http.ResponseWriter, r *http.Request, s *session) error {
@@ -409,6 +590,9 @@ func (p *Panel) handleDeploy(w http.ResponseWriter, r *http.Request, s *session)
 	a, err := p.liveApp(r)
 	if err != nil {
 		return err
+	}
+	if !a.Spec.FromGit() {
+		return userErr(http.StatusConflict, a.Name+" has no Git repository to deploy from. Change its files on the Files page.")
 	}
 	if err := p.busy(r.Context(), a.ID); err != nil {
 		return err
@@ -513,7 +697,7 @@ func (p *Panel) handleRestart(w http.ResponseWriter, r *http.Request, s *session
 	if err != nil {
 		return err
 	}
-	if a.Live == "" {
+	if a.Live == "" && !a.direct() {
 		return userErr(http.StatusConflict, "Deploy the app first.")
 	}
 	if err := p.busy(r.Context(), a.ID); err != nil {
@@ -555,6 +739,11 @@ func (p *Panel) handleAppLogs(w http.ResponseWriter, r *http.Request, s *session
 	if err != nil {
 		return err
 	}
+	return p.streamLines(w, r, a.ServerID, wire.OpAppLogs, wire.AppRef{App: a.Name})
+}
+
+// streamLines follows a log on a server for as long as the page is open.
+func (p *Panel) streamLines(w http.ResponseWriter, r *http.Request, server, op string, in any) error {
 	st := newSSE(w)
 	st.send("ready", true)
 	ctx, cancel := context.WithTimeout(r.Context(), sessionLife)
@@ -564,7 +753,7 @@ func (p *Panel) handleAppLogs(w http.ResponseWriter, r *http.Request, s *session
 	ch := make(chan event, 1000)
 	done := make(chan error, 1)
 	go func() {
-		done <- p.call(ctx, a.ServerID, wire.OpAppLogs, wire.AppRef{App: a.Name}, nil, func(b json.RawMessage) {
+		done <- p.call(ctx, server, op, in, nil, func(b json.RawMessage) {
 			select {
 			case ch <- event{"line", b}:
 			default:
@@ -587,4 +776,36 @@ func (p *Panel) handleAppLogs(w http.ResponseWriter, r *http.Request, s *session
 		st.sendRaw("line", e.Data)
 		return true
 	})
+}
+
+// handleAppURL moves a WordPress site to another of its domains.
+func (p *Panel) handleAppURL(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	in, err := decode[struct{ Host string }](r)
+	if err != nil {
+		return err
+	}
+	l, err := p.domains(r.Context(), "d.app_id=? AND d.host=?", a.ID, cleanHost(in.Host))
+	if err != nil {
+		return err
+	}
+	if a.Spec.Kind != wire.KindWordPress || len(l) == 0 || l[0].Status != "active" {
+		return userErr(http.StatusConflict, "Add the domain to this app first, and wait until it works.")
+	}
+	if err := p.busy(r.Context(), a.ID); err != nil {
+		return err
+	}
+	to := siteURL(&domainInput{Host: l[0].Host, DNS: l[0].DNS})
+	job, err := p.start(Job{Kind: "setup", Title: "Move " + a.Name + " to " + to, AppID: a.ID, ServerID: a.ServerID, By: s.Name},
+		func(ctx context.Context, out func(wire.Progress)) error {
+			return p.call(ctx, a.ServerID, wire.OpAppURL, wire.AppURL{Spec: a.Spec, URL: to}, nil, progress(out))
+		})
+	if err != nil {
+		return err
+	}
+	p.log(r, s, "app.url", a.Name, to)
+	return reply(w, job)
 }

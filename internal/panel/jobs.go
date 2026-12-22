@@ -50,7 +50,8 @@ func (p *Panel) start(j Job, fn func(ctx context.Context, out func(wire.Progress
 	j.ID, _ = res.LastInsertId()
 	ctx, cancel := context.WithTimeout(p.ctx, jobLimit)
 	p.jobMu.Lock()
-	p.jobStop[j.ID] = cancel
+	done := make(chan struct{})
+	p.jobStop[j.ID], p.jobDone[j.ID] = cancel, done
 	p.jobMu.Unlock()
 	p.bus.publish("job", j)
 	started := j
@@ -89,15 +90,31 @@ func (p *Panel) start(j Job, fn func(ctx context.Context, out func(wire.Progress
 			}
 		}
 		cancel()
-		p.jobMu.Lock()
-		delete(p.jobStop, j.ID)
-		p.jobMu.Unlock()
 		if _, err := p.db.Exec("UPDATE jobs SET status=?,error=?,finished_at=? WHERE id=?", j.Status, j.Error, j.Finished, j.ID); err != nil {
 			p.Log.Error("job end", "job", j.ID, "err", err)
 		}
+		p.jobMu.Lock()
+		delete(p.jobStop, j.ID)
+		delete(p.jobDone, j.ID)
+		p.jobMu.Unlock()
+		close(done)
 		p.bus.publish("job", j)
 	}()
 	return &started, nil
+}
+
+// wait returns when a job has ended.
+func (p *Panel) wait(ctx context.Context, id int64) {
+	p.jobMu.Lock()
+	done := p.jobDone[id]
+	p.jobMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 const jobCols = "id,kind,title,app_id,server_id,status,error,by,started_at,finished_at"

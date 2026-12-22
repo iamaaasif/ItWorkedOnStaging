@@ -27,8 +27,12 @@ func (p *Panel) handleOverview(w http.ResponseWriter, r *http.Request, s *sessio
 		return err
 	}
 	do := p.doState()
+	more, err := p.moreAlerts(ctx)
+	if err != nil {
+		return err
+	}
 	return reply(w, map[string]any{"servers": servers, "products": products, "activity": activity, "do": do,
-		"alerts": alerts(servers, products, do)})
+		"alerts": sortAlerts(append(alerts(servers, products, do), more...))})
 }
 
 // alerts works out what needs a look, worst first.
@@ -36,9 +40,26 @@ func alerts(servers []Server, products []Product, do doData) []Alert {
 	bad, warn := []Alert{}, []Alert{}
 	for _, s := range servers {
 		link := "/servers/" + s.ID
+		if s.Destroyed != 0 {
+			if s.Apps > 0 {
+				warn = append(warn, Alert{"warning", fmt.Sprintf("%d apps of %s need a new server", s.Apps, s.Name), "Its droplet was destroyed. Recover them from their backups.", link})
+			}
+			continue
+		}
 		if s.Enrolled && !s.Online {
 			bad = append(bad, Alert{"error", s.Name + " is offline", "Its apps keep running, but the panel can't reach it.", link})
 			continue
+		}
+		if m := s.Metrics; m != nil {
+			for _, d := range m.Down {
+				bad = append(bad, Alert{"error", d + " is down on " + s.Name, "It stopped and didn't come back by itself.", link})
+			}
+			if m.Reboot {
+				warn = append(warn, Alert{"warning", s.Name + " needs a restart", "Updates are installed but wait for it.", link + "/setup"})
+			}
+		}
+		if s.Outdated {
+			warn = append(warn, Alert{"warning", s.Name + " has an old agent", "Update it from the server's page.", link})
 		}
 		if m := s.Metrics; m != nil && m.DiskTotal > 0 && m.MemTotal > 0 {
 			switch d := 100 * m.DiskUsed / m.DiskTotal; {

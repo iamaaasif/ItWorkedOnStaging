@@ -17,15 +17,20 @@ import (
 	"github.com/coder/websocket"
 )
 
-// doClient talks to DigitalOcean. It can only GET and POST: there is no way to
-// send a DELETE, so the panel can't delete an app or a database cluster even by
-// mistake. Use a token without delete scopes as well.
+// doClient talks to DigitalOcean. Apart from reading and creating it can change
+// a database's list of trusted sources and delete a droplet, and nothing else:
+// there is no way to delete an app or a database cluster, even by mistake.
 type doClient struct {
 	base, token string
 }
 
+var (
+	reFirewall = regexp.MustCompile(`^/v2/databases/[A-Za-z0-9-]+/firewall$`)
+	reDroplet  = regexp.MustCompile(`^/v2/droplets/[0-9]+$`)
+)
+
 func (c doClient) do(ctx context.Context, method, path string, in, out any) error {
-	if method != http.MethodGet && method != http.MethodPost {
+	if method != http.MethodGet && method != http.MethodPost && !(method == http.MethodPut && reFirewall.MatchString(path)) && !(method == http.MethodDelete && reDroplet.MatchString(path)) {
 		return fmt.Errorf("the panel never sends %s to DigitalOcean", method)
 	}
 	var body io.Reader
@@ -105,6 +110,7 @@ type Droplet struct {
 	Size struct {
 		Monthly float64 `json:"price_monthly"`
 	} `json:"size"`
+	VPC      string `json:"vpc_uuid"`
 	Networks struct {
 		V4 []struct {
 			IP   string `json:"ip_address"`
@@ -124,7 +130,10 @@ type DODeployment struct {
 type DOApp struct {
 	ID   string `json:"id"`
 	Spec struct {
-		Name string `json:"name"`
+		Name    string `json:"name"`
+		Domains []struct {
+			Domain string `json:"domain"`
+		} `json:"domains"`
 	} `json:"spec"`
 	LiveURL string `json:"live_url"`
 	Region  struct {
@@ -145,6 +154,7 @@ type DODatabase struct {
 	Region  string `json:"region"`
 	Size    string `json:"size"`
 	Nodes   int    `json:"num_nodes"`
+	Network string `json:"private_network_uuid"`
 }
 
 type doData struct {
@@ -180,14 +190,17 @@ func (p *Panel) doState() doData {
 	return p.do.data
 }
 
-func (p *Panel) dropletByIP(ip string) *Droplet {
-	if ip == "" {
-		return nil
-	}
+func (p *Panel) dropletOf(s *Server) *Droplet {
 	d := p.doState()
 	for i := range d.Droplets {
+		if s.DropletID != 0 && d.Droplets[i].ID == s.DropletID {
+			return &d.Droplets[i]
+		}
+		if s.DropletID != 0 || s.IP == "" {
+			continue
+		}
 		for _, n := range d.Droplets[i].Networks.V4 {
-			if n.IP == ip {
+			if n.IP == s.IP {
 				return &d.Droplets[i]
 			}
 		}

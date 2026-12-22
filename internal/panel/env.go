@@ -210,7 +210,10 @@ func (p *Panel) handleEnvSave(w http.ResponseWriter, r *http.Request, s *session
 // changeEnv edits one set in a transaction, keeps the version before it for
 // rollback, and restarts what is running if asked to.
 func (p *Panel) changeEnv(r *http.Request, s *session, sc scope, apply bool, action string, edit func(map[string]storedVar) error) ([]*Job, error) {
-	ctx := r.Context()
+	return p.editEnv(r.Context(), s.Name, clientIP(r), sc, apply, action, edit)
+}
+
+func (p *Panel) editEnv(ctx context.Context, who, ip string, sc scope, apply bool, action string, edit func(map[string]storedVar) error) ([]*Job, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -240,7 +243,7 @@ func (p *Panel) changeEnv(r *http.Request, s *session, sc scope, apply bool, act
 		}
 		if _, err := tx.Exec(`INSERT INTO env_vars(product_id,app_id,environment,key,value,secret,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?)
 			ON CONFLICT DO UPDATE SET value=excluded.value,secret=excluded.secret,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
-			sc.Product, sc.App, sc.Env, k, p.vault.seal(v.Value, sc.purpose()+":"+k), v.Secret, s.Name, now()); err != nil {
+			sc.Product, sc.App, sc.Env, k, p.vault.seal(v.Value, sc.purpose()+":"+k), v.Secret, who, now()); err != nil {
 			return nil, err
 		}
 	}
@@ -269,16 +272,16 @@ func (p *Panel) changeEnv(r *http.Request, s *session, sc scope, apply bool, act
 	what := strings.Join(parts, "; ")
 	snap, _ := json.Marshal(before)
 	if _, err := tx.Exec("INSERT INTO env_history(product_id,app_id,environment,at,by,changes,snapshot) VALUES(?,?,?,?,?,?,?)",
-		sc.Product, sc.App, sc.Env, now(), s.Name, what, p.vault.seal(string(snap), sc.purpose()+":history")); err != nil {
+		sc.Product, sc.App, sc.Env, now(), who, what, p.vault.seal(string(snap), sc.purpose()+":history")); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec("UPDATE apps SET env_pending=1 WHERE live<>'' AND deleted_at=0 AND product_id=? AND environment=? AND (?=0 OR id=?)", sc.Product, sc.Env, sc.App, sc.App); err != nil {
+	if _, err := tx.Exec("UPDATE apps SET env_pending=1 WHERE (live<>'' OR "+noReleases+") AND deleted_at=0 AND product_id=? AND environment=? AND (?=0 OR id=?)", sc.Product, sc.Env, sc.App, sc.App); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	p.log(r, s, action, sc.label, what)
+	p.audit(ctx, who, ip, action, sc.label, what)
 	if !apply {
 		return jobs, nil
 	}
@@ -290,7 +293,7 @@ func (p *Panel) changeEnv(r *http.Request, s *session, sc scope, apply bool, act
 		if p.busy(ctx, apps[i].ID) != nil {
 			continue // stays marked as pending
 		}
-		j, err := p.activate(s.Name, &apps[i], "", "restart", "Restart "+apps[i].Name+" with new env vars")
+		j, err := p.activate(who, &apps[i], "", "restart", "Restart "+apps[i].Name+" with new env vars")
 		if err != nil {
 			return nil, err
 		}

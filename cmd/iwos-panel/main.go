@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/acme"
+
 	"github.com/iamaaasif/ItWorkedOnStaging/internal/panel"
 	"github.com/iamaaasif/ItWorkedOnStaging/web"
 )
@@ -83,7 +85,9 @@ func run() error {
 	p, err := panel.Open(panel.Config{
 		DataDir: env("IWOS_DATA", "data"), AgentHost: agentHost, AgentPort: env("IWOS_AGENT_PORT", port),
 		AgentDir: env("IWOS_AGENT_DIR", "bin"), Allow: allow, TrustProxy: trust,
-		DOBase: env("IWOS_DO_API", "https://api.digitalocean.com"), Version: version,
+		Version: version,
+		DOBase:  env("IWOS_DO_API", "https://api.digitalocean.com"), CFBase: env("IWOS_CF_API", "https://api.cloudflare.com/client/v4"),
+		ACMEDir: env("IWOS_ACME_DIR", acme.LetsEncryptURL), DNS: os.Getenv("IWOS_DNS"), PrivateIPs: os.Getenv("IWOS_TEST") == "1",
 	}, slog.Default())
 	if err != nil {
 		return err
