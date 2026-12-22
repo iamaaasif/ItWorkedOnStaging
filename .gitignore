@@ -1,0 +1,11 @@
+/bin/
+/data/
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+*.db
+*.db-*
+.env
+.env.*
+*.pem
+*.key

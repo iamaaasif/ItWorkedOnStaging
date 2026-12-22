@@ -1,0 +1,76 @@
+CREATE TABLE settings (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
+
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, role TEXT NOT NULL,
+  password TEXT NOT NULL, totp BLOB NOT NULL, totp_step INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sessions (
+  hash BLOB PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, elevated_until INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE servers (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, protected INTEGER NOT NULL DEFAULT 1,
+  token_hash BLOB, token_expires INTEGER NOT NULL DEFAULT 0,
+  cert_serial TEXT NOT NULL DEFAULT '', cert_next TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '', hello TEXT NOT NULL DEFAULT '{}',
+  seen_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE products (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, about TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE apps (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, product_id INTEGER NOT NULL REFERENCES products(id),
+  server_id TEXT NOT NULL REFERENCES servers(id), environment TEXT NOT NULL CHECK (environment IN ('production','staging')),
+  spec TEXT NOT NULL, port INTEGER NOT NULL, deploy_key TEXT NOT NULL DEFAULT '', live TEXT NOT NULL DEFAULT '',
+  protected INTEGER NOT NULL DEFAULT 0, env_pending INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, deleted_at INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (server_id, port)
+) STRICT;
+
+-- app_id 0 means the value is shared by every app of the product in that environment.
+CREATE TABLE env_vars (
+  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE, app_id INTEGER NOT NULL DEFAULT 0,
+  environment TEXT NOT NULL, key TEXT NOT NULL, value BLOB NOT NULL, secret INTEGER NOT NULL,
+  updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (product_id, app_id, environment, key)
+) STRICT;
+
+CREATE TABLE env_history (
+  id INTEGER PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE, app_id INTEGER NOT NULL,
+  environment TEXT NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL, changes TEXT NOT NULL, snapshot BLOB NOT NULL
+) STRICT;
+
+CREATE TABLE releases (
+  app_id INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE, number INTEGER NOT NULL, job_id INTEGER NOT NULL,
+  commit_id TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL DEFAULT '', by TEXT NOT NULL,
+  status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, number)
+) STRICT;
+
+CREATE TABLE jobs (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, app_id INTEGER NOT NULL DEFAULT 0, server_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', by TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX jobs_app ON jobs(app_id, id);
+
+CREATE TABLE job_lines (
+  job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+  step TEXT NOT NULL, line TEXT NOT NULL, done INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY (job_id, seq)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE audit (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, ip TEXT NOT NULL, action TEXT NOT NULL,
+  target TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+) STRICT;
+-- The audit log can only be added to.
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+
+CREATE TABLE confirms (
+  hash BLOB PRIMARY KEY, session BLOB NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, preview TEXT NOT NULL,
+  tries INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL
+) STRICT;

@@ -1,0 +1,228 @@
+package panel
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"mime"
+	"net/http"
+	"path"
+	"strconv"
+	"time"
+
+	"github.com/iamaaasif/ItWorkedOnStaging/internal/wire"
+)
+
+const filePiece = 512 << 10
+
+func (p *Panel) handleFiles(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	var out wire.FileList
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileList, wire.FileRef{App: a.Name, Path: r.URL.Query().Get("path")}, &out); err != nil {
+		return err
+	}
+	return reply(w, out)
+}
+
+func (p *Panel) handleFileRead(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	off, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
+	var out wire.FileChunk
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileRead, wire.FileRead{App: a.Name, Path: q.Get("path"), Offset: off, Limit: filePiece}, &out); err != nil {
+		return err
+	}
+	return reply(w, out)
+}
+
+// sendFile streams src to a server in pieces.
+func (p *Panel) sendFile(ctx context.Context, a *App, w wire.FileWrite, src io.Reader) error {
+	w.App, w.Upload = a.Name, hex.EncodeToString(random(12))
+	// Always one piece ahead, so the last one can be marked as such.
+	cur, next := make([]byte, filePiece), make([]byte, filePiece)
+	n, err := io.ReadFull(src, cur)
+	for {
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return userErr(400, "The upload was cut off.")
+		}
+		m := 0
+		if err == nil {
+			m, err = io.ReadFull(src, next)
+		}
+		w.Data, w.Final = cur[:n], m == 0
+		if m == 0 && err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return userErr(400, "The upload was cut off.")
+		}
+		if e := p.quick(ctx, a.ServerID, wire.OpFileWrite, w, nil); e != nil {
+			return e
+		}
+		if w.Final {
+			return nil
+		}
+		w.Offset += int64(n)
+		cur, next, n = next, cur, m
+	}
+}
+
+func (p *Panel) handleFileSave(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	in, err := decode[struct {
+		Path, Text, IfSum string
+		Create            bool
+	}](r)
+	if err != nil {
+		return err
+	}
+	if len(in.Text) > wire.MaxEdit {
+		return userErr(400, "Files up to 512 KB can be edited here. Upload bigger ones.")
+	}
+	req := wire.FileWrite{App: a.Name, Path: in.Path, Upload: hex.EncodeToString(random(12)), Data: []byte(in.Text), Final: true, IfSum: in.IfSum, NewOnly: in.Create}
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileWrite, req, nil); err != nil {
+		return err
+	}
+	p.log(r, s, "file.save", a.Name, wire.CleanRel(in.Path))
+	return reply(w, nil)
+}
+
+func (p *Panel) handleFileUpload(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(30 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(31 * time.Minute))
+	q := r.URL.Query()
+	if err := p.sendFile(r.Context(), a, wire.FileWrite{Path: q.Get("path"), NewOnly: q.Get("replace") != "1"}, r.Body); err != nil {
+		return err
+	}
+	p.log(r, s, "file.upload", a.Name, wire.CleanRel(q.Get("path")))
+	return reply(w, nil)
+}
+
+func (p *Panel) handleFileDownload(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	name := r.URL.Query().Get("path")
+	var c wire.FileChunk
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileRead, wire.FileRead{App: a.Name, Path: name, Limit: filePiece}, &c); err != nil {
+		return err
+	}
+	p.log(r, s, "file.download", a.Name, wire.CleanRel(name))
+	h := w.Header()
+	h.Set("Content-Type", "application/octet-stream")
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(wire.CleanRel(name))}))
+	h.Set("Content-Length", strconv.FormatInt(c.Size, 10))
+	h.Set("Cache-Control", "no-store")
+	rc := http.NewResponseController(w)
+	size, sent := c.Size, int64(0)
+	for {
+		_ = rc.SetWriteDeadline(time.Now().Add(time.Minute))
+		if int64(len(c.Data)) > size-sent { // a growing log; stop where we said we would
+			c.Data = c.Data[:size-sent]
+		}
+		if _, err := w.Write(c.Data); err != nil {
+			return nil
+		}
+		sent += int64(len(c.Data))
+		if sent >= size || len(c.Data) == 0 {
+			return nil
+		}
+		c = wire.FileChunk{}
+		if err := p.quick(r.Context(), a.ServerID, wire.OpFileRead, wire.FileRead{App: a.Name, Path: name, Offset: sent, Limit: filePiece}, &c); err != nil {
+			p.Log.Warn("download cut off", "app", a.Name, "err", err)
+			panic(http.ErrAbortHandler) // so the browser knows it is incomplete
+		}
+	}
+}
+
+func (p *Panel) handleMkdir(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	in, err := decode[struct{ Path string }](r)
+	if err != nil {
+		return err
+	}
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileMkdir, wire.FileRef{App: a.Name, Path: in.Path}, nil); err != nil {
+		return err
+	}
+	p.log(r, s, "file.mkdir", a.Name, wire.CleanRel(in.Path))
+	return reply(w, nil)
+}
+
+func (p *Panel) handleRename(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	in, err := decode[struct{ From, To string }](r)
+	if err != nil {
+		return err
+	}
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileRename, wire.FileRename{App: a.Name, From: in.From, To: in.To}, nil); err != nil {
+		return err
+	}
+	p.log(r, s, "file.rename", a.Name, wire.CleanRel(in.From)+" to "+wire.CleanRel(in.To))
+	return reply(w, nil)
+}
+
+func (p *Panel) handleSearch(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	st := newSSE(w)
+	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
+	defer cancel()
+	err = p.call(ctx, a.ServerID, wire.OpFileSearch, wire.FileSearch{App: a.Name, Query: r.URL.Query().Get("q")}, nil,
+		func(b json.RawMessage) { st.sendRaw("hit", b) })
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	st.send("end", msg)
+	return nil
+}
+
+func (p *Panel) handleTrash(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	var out []wire.Trashed
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileTrashed, wire.AppRef{App: a.Name}, &out); err != nil {
+		return err
+	}
+	return reply(w, out)
+}
+
+func (p *Panel) handleTrashRestore(w http.ResponseWriter, r *http.Request, s *session) error {
+	a, err := p.liveApp(r)
+	if err != nil {
+		return err
+	}
+	in, err := decode[struct{ ID string }](r)
+	if err != nil {
+		return err
+	}
+	var t wire.Trashed
+	if err := p.quick(r.Context(), a.ServerID, wire.OpFileRestore, wire.FileRestore{App: a.Name, ID: in.ID}, &t); err != nil {
+		return err
+	}
+	p.log(r, s, "file.restore", a.Name, t.Path)
+	return reply(w, t)
+}

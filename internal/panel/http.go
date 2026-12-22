@@ -1,0 +1,347 @@
+package panel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type httpError struct {
+	code int
+	msg  string
+}
+
+func (e *httpError) Error() string { return e.msg }
+
+// userErr is an error whose text is meant for the person using the panel.
+func userErr(code int, msg string) error { return &httpError{code, msg} }
+
+var errNotFound = userErr(http.StatusNotFound, "That doesn't exist, or was removed.")
+
+func reply(w http.ResponseWriter, v any) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	return json.NewEncoder(w).Encode(v)
+}
+
+func decode[T any](r *http.Request) (v T, err error) {
+	d := json.NewDecoder(io.LimitReader(r.Body, 2<<20))
+	if err = d.Decode(&v); err != nil {
+		err = userErr(400, "The request couldn't be read.")
+	}
+	return
+}
+
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, errNotFound
+	}
+	return id, nil
+}
+
+type ipKey struct{}
+
+func clientIP(r *http.Request) string {
+	ip, _ := r.Context().Value(ipKey{}).(string)
+	return ip
+}
+
+// realIP believes proxy headers only from proxies we were told to trust.
+func (p *Panel) realIP(r *http.Request) netip.Addr {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip, _ := netip.ParseAddr(host)
+	ip = ip.Unmap()
+	if inAny(p.cfg.TrustProxy, ip) {
+		if fwd, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); err == nil {
+			return fwd.Unmap()
+		}
+	}
+	return ip
+}
+
+func inAny(nets []netip.Prefix, ip netip.Addr) bool {
+	for _, n := range nets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Panel) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	code, msg := http.StatusInternalServerError, "Something went wrong in the panel. The details are in its log."
+	var he *httpError
+	var ae *agentError
+	switch {
+	case errors.As(err, &he):
+		code, msg = he.code, he.msg
+	case errors.As(err, &ae):
+		code, msg = http.StatusBadGateway, ae.Error()
+	default:
+		p.Log.Error("request failed", "path", r.URL.Path, "err", err)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+type handler func(http.ResponseWriter, *http.Request) error
+type authed func(http.ResponseWriter, *http.Request, *session) error
+
+// Handler is the whole web side: API and UI.
+func (p *Panel) Handler(ui fs.FS) http.Handler {
+	mux := http.NewServeMux()
+	open := func(pat string, h handler) {
+		mux.HandleFunc(pat, func(w http.ResponseWriter, r *http.Request) {
+			if err := h(w, r); err != nil {
+				p.fail(w, r, err)
+			}
+		})
+	}
+	// Everything registered with auth needs a signed-in user.
+	auth := func(pat string, h authed) {
+		open(pat, func(w http.ResponseWriter, r *http.Request) error {
+			s, err := p.session(r)
+			if err != nil {
+				return err
+			}
+			if s == nil {
+				return userErr(http.StatusUnauthorized, "Sign in first.")
+			}
+			return h(w, r, s)
+		})
+	}
+
+	open("GET /healthz", func(w http.ResponseWriter, r *http.Request) error {
+		return p.db.PingContext(r.Context())
+	})
+	open("GET /api/state", p.handleState)
+	open("POST /api/setup/begin", p.handleSetupBegin)
+	open("POST /api/setup", p.handleSetup)
+	open("POST /api/login", p.handleLogin)
+	auth("POST /api/logout", p.handleLogout)
+	auth("POST /api/elevate", p.handleElevate)
+	auth("GET /api/live", p.handleLive)
+	auth("GET /api/overview", p.handleOverview)
+	auth("GET /api/audit", p.handleAudit)
+
+	auth("GET /api/servers", p.handleServers)
+	auth("POST /api/servers", p.handleServerAdd)
+	auth("GET /api/servers/{sid}", p.handleServer)
+	auth("POST /api/servers/{sid}/token", p.handleServerToken)
+	auth("GET /api/servers/{sid}/services", p.handleServices)
+	auth("POST /api/servers/{sid}/services", p.handleServiceAction)
+	auth("POST /api/servers/{sid}/protect", p.handleServerProtect)
+
+	auth("GET /api/products", p.handleProducts)
+	auth("POST /api/products", p.handleProductAdd)
+	auth("GET /api/products/{id}", p.handleProduct)
+	auth("PUT /api/products/{id}", p.handleProductEdit)
+
+	auth("GET /api/env", p.handleEnv)
+	auth("PUT /api/env", p.handleEnvSave)
+	auth("GET /api/env/reveal", p.handleEnvReveal)
+	auth("GET /api/env/history", p.handleEnvHistory)
+	auth("POST /api/env/rollback", p.handleEnvRollback)
+
+	auth("GET /api/apps", p.handleApps)
+	auth("POST /api/apps", p.handleAppAdd)
+	auth("GET /api/apps/{id}", p.handleApp)
+	auth("PUT /api/apps/{id}", p.handleAppEdit)
+	auth("POST /api/apps/{id}/provision", p.handleAppProvision)
+	auth("POST /api/apps/{id}/deploy", p.handleDeploy)
+	auth("POST /api/apps/{id}/rollback", p.handleRollback)
+	auth("POST /api/apps/{id}/restart", p.handleRestart)
+	auth("POST /api/apps/{id}/protect", p.handleAppProtect)
+	auth("POST /api/apps/{id}/restore", p.handleAppRestore)
+	auth("GET /api/apps/{id}/logs", p.handleAppLogs)
+
+	auth("GET /api/apps/{id}/files", p.handleFiles)
+	auth("GET /api/apps/{id}/file", p.handleFileRead)
+	auth("PUT /api/apps/{id}/file", p.handleFileSave)
+	auth("GET /api/apps/{id}/download", p.handleFileDownload)
+	auth("POST /api/apps/{id}/upload", p.handleFileUpload)
+	auth("POST /api/apps/{id}/folder", p.handleMkdir)
+	auth("POST /api/apps/{id}/rename", p.handleRename)
+	auth("GET /api/apps/{id}/search", p.handleSearch)
+	auth("GET /api/apps/{id}/trash", p.handleTrash)
+	auth("POST /api/apps/{id}/trash/restore", p.handleTrashRestore)
+
+	auth("GET /api/jobs", p.handleJobs)
+	auth("GET /api/jobs/{id}/stream", p.handleJobStream)
+	auth("POST /api/jobs/{id}/cancel", p.handleJobCancel)
+
+	// The only two routes that lead to a destructive action.
+	auth("POST /api/confirm", p.handlePreview)
+	auth("POST /api/confirm/run", p.handleConfirm)
+
+	auth("GET /api/do", p.handleDO)
+	auth("PUT /api/do/token", p.handleDOToken)
+	auth("GET /api/do/apps/{doid}", p.handleDOApp)
+	auth("POST /api/do/apps/{doid}/{act}", p.handleDOAction)
+	auth("GET /api/do/apps/{doid}/logs", p.handleDOLogs)
+
+	open("/api/", func(http.ResponseWriter, *http.Request) error { return errNotFound })
+	mux.Handle("/", uiHandler(ui))
+
+	csrf := http.NewCrossOriginProtection()
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.fail(w, r, userErr(http.StatusForbidden, "Requests from other sites aren't allowed."))
+	}))
+	guarded := csrf.Handler(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+		ip := p.realIP(r)
+		if len(p.cfg.Allow) > 0 && !inAny(p.cfg.Allow, ip) && r.URL.Path != "/healthz" {
+			http.Error(w, "Not allowed from this address.", http.StatusForbidden)
+			return
+		}
+		guarded.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ipKey{}, ip.String())))
+	})
+}
+
+// uiHandler serves the built UI. Unknown paths get the app, which routes itself.
+func uiHandler(ui fs.FS) http.Handler {
+	files := http.FileServerFS(ui)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name != "" {
+			if in, err := fs.Stat(ui, name); err == nil && !in.IsDir() {
+				if strings.HasPrefix(name, "assets/") { // names carry a content hash
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+				files.ServeHTTP(w, r)
+				return
+			}
+		}
+		b, err := fs.ReadFile(ui, "index.html")
+		if errors.Is(err, os.ErrNotExist) {
+			http.Error(w, "The web UI isn't built. Run make web.", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(b)
+	})
+}
+
+// --- live updates (server-sent events)
+
+type sse struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+}
+
+func newSSE(w http.ResponseWriter) *sse {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	s := &sse{w, http.NewResponseController(w)}
+	_ = s.rc.SetWriteDeadline(time.Time{})
+	return s
+}
+
+func (s *sse) sendRaw(name string, d json.RawMessage) {
+	_ = s.rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", name, d)
+	_ = s.rc.Flush()
+}
+
+func (s *sse) send(name string, v any) {
+	if d, err := json.Marshal(v); err == nil {
+		s.sendRaw(name, d)
+	}
+}
+
+func (s *sse) follow(ctx context.Context, ch <-chan event, fn func(event) bool) error {
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			_ = s.rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			fmt.Fprint(s.w, ": ping\n\n")
+			if s.rc.Flush() != nil {
+				return nil
+			}
+		case e := <-ch:
+			if !fn(e) {
+				return nil
+			}
+		}
+	}
+}
+
+func (p *Panel) handleLive(w http.ResponseWriter, r *http.Request, s *session) error {
+	ch, stop := p.bus.subscribe(func(t string) bool { return !strings.Contains(t, ":") })
+	defer stop()
+	st := newSSE(w)
+	st.send("ready", true)
+	// Sign-out and expiry have to end open streams too.
+	next := time.Now().Add(time.Minute)
+	return st.follow(r.Context(), ch, func(e event) bool {
+		if time.Now().After(next) {
+			next = time.Now().Add(time.Minute)
+			if s, err := p.session(r); err != nil || s == nil {
+				return false
+			}
+		}
+		st.sendRaw(e.Topic, e.Data)
+		return true
+	})
+}
+
+func (p *Panel) handleState(w http.ResponseWriter, r *http.Request) error {
+	need, err := p.needsSetup(r.Context())
+	if err != nil {
+		return err
+	}
+	s, err := p.session(r)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"setup": need, "user": nil}
+	if s != nil {
+		out["user"], out["version"], out["elevated"] = s.User, p.cfg.Version, s.elevated
+	}
+	return reply(w, out)
+}
+
+func (p *Panel) handleAudit(w http.ResponseWriter, r *http.Request, s *session) error {
+	before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+	l, err := p.auditList(r.Context(), before, 100)
+	if err != nil {
+		return err
+	}
+	return reply(w, l)
+}
