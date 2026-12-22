@@ -3,6 +3,7 @@ import { ago, api, bytes, get, pct, post, span, useData, useLive, type App, type
 import { Copy, Err, Field, Icon, Link, Loading, Panel, Tone, useAction, useShell } from '../ui'
 import { AppTable } from './Apps'
 import { ServerTable, serverTone } from './Overview'
+import { CyberTab } from './CyberPanel'
 import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
 
 export function Servers() {
@@ -75,7 +76,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
   if (!data) return <Loading error={error} retry={reload} />
   const s = data.server, m = s.online ? s.metrics : null, h = data.history
   const watching = s.hello.mode === 'watch'
-  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here']] : []), ...(s.droplet ? [['snapshots', 'Snapshots']] : [])]
+  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here'], ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots']] : [])]
   const stat = (label: string, value: string, list: number[], max: number) => (
     <div className="pn stat">{label}<b style={{ fontSize: 20 }}>{value}</b><Spark list={list} max={max} /></div>
   )
@@ -90,13 +91,14 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
         {!watching && !s.destroyed && <div className="row"><Link className="btn pri" href={`/apps/new?server=${s.id}`}><Icon name="plus" size={14} />App</Link></div>}
       </div>
       {s.destroyed > 0 && <div className="note wa">This droplet was destroyed {ago(s.destroyed)}. Its apps can be brought back on another server from <Link href="/backups">Backups</Link>.</div>}
-      {watching && <div className="note row between"><span className="grow">{s.hello.supported === false ? `The panel only watches this server: it can manage Ubuntu 22.04 and 24.04, and this is ${s.hello.os}.` : 'The panel only looks at this server and changes nothing on it. Its agent refuses anything else until you allow it.'}</span>{s.hello.supported !== false && <button className="btn sm" onClick={() => destroy('server.manage', id, reload)}>Allow changes…</button>}</div>}
+      {watching && <div className="note row between"><span className="grow">{s.hello.supported === false ? `The panel only watches this server: it can manage Ubuntu 22.04 and 24.04, and this is ${s.hello.os}.` : 'The panel only looks at this server and changes nothing on it. Its agent refuses anything else until you allow it.'}{s.hello.cyberPanel && ' What you do on the CyberPanel tab goes through CyberPanel, once you connect it there.'}</span>{s.hello.supported !== false && <button className="btn sm" onClick={() => destroy('server.manage', id, reload)}>Allow changes…</button>}</div>}
       {!s.destroyed && !s.online && s.enrolled && <div className="note wa">The panel can't reach this server; it was last seen {ago(s.seen)}. Its apps keep running. The agent reconnects by itself. If it doesn't, check it there with <span className="mono">systemctl status iwos-agent</span>.</div>}
       {!s.online && !s.destroyed && (command ? <Install id={s.id} command={command} /> : <div><button className="btn" onClick={() => attempt(async () => setCommand((await post<{ command: string }>(`/servers/${id}/token`)).command))}>Get a new install command</button></div>)}
       {tabs.length > 1 && <nav className="tabs" aria-label="Server sections">{tabs.map(([k, l]) => <Link key={k} href={`/servers/${id}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>}
       {s.online && tab === 'setup' && <SetupTab s={s} watching={watching} />}
       {s.online && tab === 'protection' && <GuardTab s={s} watching={watching} />}
       {s.online && tab === 'existing' && <SurveyTab s={s} />}
+      {s.online && tab === 'cyberpanel' && <CyberTab s={s} watching={watching} />}
       {s.droplet && tab === 'snapshots' && <SnapshotTab s={s} />}
       {(tab === '' || !tabs.some(([k]) => k === tab)) && <>
       {m && (

@@ -57,6 +57,8 @@ type Hello struct {
 	Mode     string `json:"mode"`
 	// Supported says whether the panel may change this kind of system at all.
 	Supported bool `json:"supported"`
+	// CyberPanel says whether that is installed.
+	CyberPanel bool `json:"cyberPanel"`
 }
 
 type Metrics struct {

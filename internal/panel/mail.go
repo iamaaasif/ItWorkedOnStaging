@@ -245,10 +245,15 @@ func (p *Panel) sendMailSetup(ctx context.Context, server, test string, out func
 	return nil
 }
 
-// pointMailHost makes the mail server's own name lead to it. That name can't go
-// through Cloudflare's proxy, which doesn't carry mail.
+// pointMailHost makes the mail server's own name lead to it.
 func (p *Panel) pointMailHost(ctx context.Context, m *MailServer, line func(string)) error {
-	ip, err := p.serverIP(ctx, m.ServerID)
+	return p.pointHost(ctx, m.ServerID, m.Host, "Pick another name for the mail server, or change that record in Cloudflare yourself.", line)
+}
+
+// pointHost makes a name lead straight to a server, without Cloudflare's proxy,
+// which doesn't carry mail. It leaves records alone that the panel didn't make.
+func (p *Panel) pointHost(ctx context.Context, server, host, advice string, line func(string)) error {
+	ip, err := p.serverIP(ctx, server)
 	if err != nil {
 		return err
 	}
@@ -256,18 +261,18 @@ func (p *Panel) pointMailHost(ctx context.Context, m *MailServer, line func(stri
 	if err != nil {
 		return err
 	}
-	z, err := cf.zoneOf(ctx, m.Host)
+	z, err := cf.zoneOf(ctx, host)
 	if err != nil {
 		return err
 	}
 	if z == nil {
-		return userErr(http.StatusConflict, m.Host+" isn't in the connected Cloudflare account.")
+		return userErr(http.StatusConflict, host+" isn't in the connected Cloudflare account.")
 	}
-	l, err := cf.records(ctx, z.ID, m.Host)
+	l, err := cf.records(ctx, z.ID, host)
 	if err != nil {
 		return err
 	}
-	want := Record{Type: webRecord(ip), Name: m.Host, Content: ip}
+	want := Record{Type: webRecord(ip), Name: host, Content: ip}
 	for _, r := range l {
 		if r.Type != "A" && r.Type != "AAAA" && r.Type != "CNAME" {
 			continue
@@ -276,11 +281,11 @@ func (p *Panel) pointMailHost(ctx context.Context, m *MailServer, line func(stri
 			return nil
 		}
 		if !r.ours() {
-			return userErr(http.StatusConflict, fmt.Sprintf("%s already points to %s. Nothing was changed. Pick another name for the mail server, or change that record in Cloudflare yourself.", m.Host, r.Content))
+			return userErr(http.StatusConflict, fmt.Sprintf("%s already points to %s. Nothing was changed. %s", host, r.Content, advice))
 		}
 		want.ID = r.ID
 	}
-	line("Pointing " + m.Host + " to " + ip)
+	line("Pointing " + host + " to " + ip)
 	_, err = cf.put(ctx, z.ID, want)
 	return err
 }

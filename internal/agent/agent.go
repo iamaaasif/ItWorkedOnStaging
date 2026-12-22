@@ -40,6 +40,8 @@ type Agent struct {
 	// MailProbe is a mail server used to see whether mail can leave directly.
 	MailProbe string
 	Log       *slog.Logger
+	// Root is put in front of CyberPanel's paths. Only tests set it.
+	Root string
 
 	locks  sync.Map
 	nodeMu sync.Mutex
@@ -280,7 +282,7 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		defer f.Close()
 		return fn(f)
 	}
-	if a.mode() == wire.ModeWatch && !wire.ReadOnly[op] {
+	if a.mode() == wire.ModeWatch && !wire.ReadOnly[op] && !wire.ThroughCyberPanel[op] {
 		return nil, errors.New("this server is watch-only, so the agent changes nothing on it; allow changes on the server's page first")
 	}
 	switch op {
@@ -290,6 +292,28 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.Mode) (any, error) { return nil, a.setMode(r.Mode) })
 	case wire.OpServices:
 		return services(ctx)
+
+	case wire.OpCyber:
+		return a.cyberStatus(), nil
+	case wire.OpCyberConnect:
+		return into(body, func(r wire.CyberConnect) (any, error) { return nil, a.cyberConnect(ctx, r.Token) })
+	case wire.OpCyberDisconnect:
+		return nil, a.cyberDisconnect()
+	case wire.OpCyberSites:
+		return a.cyberSites(ctx)
+	case wire.OpCyberBoxes:
+		return into(body, func(r wire.CyberDomain) (any, error) { return a.cyberBoxes(ctx, r) })
+	case wire.OpCyberSiteAdd:
+		return into(body, func(r wire.CyberSiteAdd) (any, error) { return nil, a.cyberSiteAdd(ctx, r, emit) })
+	case wire.OpCyberSiteDelete:
+		return into(body, func(r wire.CyberDomain) (any, error) { return nil, a.cyberSiteDelete(ctx, r) })
+	case wire.OpCyberSSL:
+		return into(body, func(r wire.CyberDomain) (any, error) { return a.cyberSSL(ctx, r) })
+	case wire.OpCyberBoxSave:
+		return into(body, func(r wire.CyberBox) (any, error) { return nil, a.cyberBoxSave(ctx, r) })
+	case wire.OpCyberBoxDelete:
+		return into(body, func(r wire.CyberBox) (any, error) { return nil, a.cyberBoxDelete(ctx, r.Address) })
+
 	case wire.OpServiceAction:
 		return into(body, func(r wire.ServiceAction) (any, error) { return nil, serviceAction(ctx, r) })
 	case wire.OpAppProvision:

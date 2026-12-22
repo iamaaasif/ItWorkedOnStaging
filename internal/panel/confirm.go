@@ -52,6 +52,8 @@ func init() {
 		"app.delete":       {previewAppDelete, runAppDelete},
 		"backup.delete":    {previewBackupDelete, runBackupDelete},
 		"backup.restore":   {previewBackupRestore, runBackupRestore},
+		"cyberpanel.box":   {previewCyberBoxDelete, runCyberBoxDelete},
+		"cyberpanel.site":  {previewCyberSiteDelete, runCyberSiteDelete},
 		"database.remove":  {previewDatabaseRemove, runDatabaseRemove},
 		"domain.remove":    {previewDomainRemove, runDomainRemove},
 		"domain.takeover":  {previewTakeover, runTakeover},

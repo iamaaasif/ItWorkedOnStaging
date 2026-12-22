@@ -11,7 +11,7 @@ export interface Metrics {
 export interface Droplet { id: number; name: string; status: string; memory: number; vcpus: number; region: { slug: string }; size: { price_monthly: number }; networks: { v4: { ip_address: string; type: string }[] | null } }
 export interface Server {
   id: string; name: string; protected: boolean; online: boolean; enrolled: boolean; ip: string; seen: number; apps: number
-  hello: { version: string; hostname: string; os: string; arch: string; cpus: number; memTotal: number; mode?: string; supported?: boolean }
+  hello: { version: string; hostname: string; os: string; arch: string; cpus: number; memTotal: number; mode?: string; supported?: boolean; cyberPanel?: boolean }
   metrics: Metrics | null; droplet: Droplet | null; dropletId: number; destroyed: number; outdated: boolean
 }
 export interface Service { name: string; desc: string; active: string; sub: string; memory: number; since: string }
@@ -85,6 +85,10 @@ export interface Survey {
   databases: { engine: string; name: string; bytes: number }[] | null
   mail: { software: string[] | null; domains: string[] | null; boxes: number } | null
 }
+export interface CyberStatus { found: boolean; version: string; connected: boolean; since: number }
+export interface CyberSite { domain: string; package: string; owner: string; state: string; disk: string; cert: { until: number; public: boolean }; children: CyberSite[] | null }
+export interface CyberSites { sites: CyberSite[]; packages: string[]; php: string[] }
+export interface CyberBox { address: string; disk?: string }
 export interface DO { connected: boolean; at: number; error: string; droplets: Droplet[] | null; apps: DOApp[] | null; databases: DODatabase[] | null }
 
 // --- requests

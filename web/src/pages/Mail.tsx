@@ -10,7 +10,7 @@ export function MailPage() {
   return (
     <>
       <div className="row between"><h1>Mail</h1><button className="btn pri" onClick={() => setSetup(true)}><Icon name="plus" size={14} />Set up a server</button></div>
-      {!data.length && <section className="pn empty"><b style={{ color: 'var(--fg)' }}>No mail set up yet</b><span>A server can host mailboxes for your domains, or only send its own mail, such as WordPress notices, through a provider.</span><span>Mail servers the panel didn't set up, such as one from CyberPanel, are left alone. They show on their server's page under Already here.</span></section>}
+      {!data.length && <section className="pn empty"><b style={{ color: 'var(--fg)' }}>No mail set up yet</b><span>A server can host mailboxes for your domains, or only send its own mail, such as WordPress notices, through a provider.</span><span>Mail servers the panel didn't set up, such as one from CyberPanel, are left alone. For a server with CyberPanel, its mailboxes are on that server's page under CyberPanel.</span></section>}
       {data.map((m) => <Mail key={m.serverId} m={m} reload={reload} />)}
       {setup && <Setup taken={data.map((m) => m.serverId)} onClose={() => setSetup(false)} />}
     </>

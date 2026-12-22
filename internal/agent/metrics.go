@@ -63,7 +63,7 @@ func diskFree(p string) (uint64, error) {
 }
 
 func (a *Agent) hello() wire.Hello {
-	h := wire.Hello{Version: a.Version, Mode: a.mode(), Supported: supported(), Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemTotal: memInfo()["MemTotal"]}
+	h := wire.Hello{Version: a.Version, Mode: a.mode(), Supported: supported(), CyberPanel: a.cyberStatus().Found, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemTotal: memInfo()["MemTotal"]}
 	h.Hostname, _ = os.Hostname()
 	for l := range strings.Lines(readFile("/etc/os-release")) {
 		if v, ok := strings.CutPrefix(l, "PRETTY_NAME="); ok {

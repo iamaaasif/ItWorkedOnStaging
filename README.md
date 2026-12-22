@@ -34,7 +34,20 @@ The agent looks around before it does anything. If it finds websites, a control 
 | Mail server | Yes | Not where other mail software is set up | No |
 | Firewall | Yes | Only if it's off or already `ufw`; ports in use are pointed out first | Shown |
 | fail2ban | Yes | Yes; rules set up by hand stay | Shown |
+| Websites, SSL and mailboxes in CyberPanel, through its API | | Once connected | Once connected |
 | Deploying, editing or backing up the sites that were there before | | No, they are only listed | No |
+
+### Servers with CyberPanel
+
+Such a server has a CyberPanel tab. Connect it there once, with your 2FA code and the API token of CyberPanel's `admin` (Users, API Access). From then on the panel asks CyberPanel to make the changes, and never edits its files. The server can stay watch-only for everything else. The agent calls CyberPanel on the server itself, accepts only the certificate CyberPanel has on disk, and keeps the token there in a file only root can read. The panel doesn't store it. Disconnect removes it.
+
+| Through CyberPanel's API | |
+| --- | --- |
+| In the panel | List websites, child domains and mailboxes. Add a website or child domain. Issue SSL. Add a mailbox, change its password. Delete any of these, with the two-step confirmation |
+| The API has it, the panel doesn't use it yet | Databases, DNS records in CyberPanel, mail forwarding, DKIM, PHP version, WordPress installs, backups, packages and users, suspending a site |
+| Not possible | Working while `admin` has two-factor sign-in in CyberPanel 3, since the API wants a new code with every request. Using any other account than `admin`. A token that may do only some things: it is all or nothing. Getting a deleted site or mailbox back. Passwords with `;`, `\|`, `$`, a backtick, `&&` or `...` |
+
+CyberPanel says yes to some things that didn't work, so the agent looks afterwards whether the certificate is a trusted one and whether a deleted site is gone. On 2.x the token isn't shown. It is made from admin's password there, so enter that; only the token is kept, and it changes with the password.
 
 ## Install
 
@@ -127,6 +140,7 @@ Files that must survive a deploy, such as uploads, belong in `shared/`.
 ## Working on it
 
     make test   # unit tests
+    make cyberpanel  # against CyberPanel's own code, 3.0.5; CP_COMMIT=v2.4.4 for the older one
     make box    # the agent's work, in a real Ubuntu 24.04 in Docker (needs root)
     make e2e    # panel and agents together, with stand-ins for DigitalOcean, Cloudflare,
                 # Let's Encrypt and S3 (needs Docker and root)
