@@ -47,7 +47,7 @@ export function BackupsPage({ app }: { app?: App }) {
         </Panel>
         <Panel title="Backups" side={!app && <input className="inp" style={{ width: 180 }} aria-label="Filter backups" placeholder="Filter by name" value={find} onChange={(e) => setFind(e.target.value)} />}>
           {!points.length ? <div className="empty">No backups yet.</div> : <div className="scroll"><table style={{ minWidth: 660 }}><thead><tr><th>When</th>{!app && <th>What</th>}<th>Size</th><th>Where</th><th /></tr></thead><tbody>{points.slice(0, 200).map((p) => (
-            <tr key={p.id}><td>{when(p.at)}<div className="mu sm">{why[p.why] ?? p.why}</div></td>{!app && <td><b>{p.kind === 'mail' ? `Mail on ${p.name}` : p.name}</b></td>}<td className="sm">{bytes(p.bytes)}<div className="mu">{bytes(p.added)} new</div></td><td className="sm">{p.store}</td>
+            <tr key={p.id}><td>{when(p.at)}<div className="mu sm">{why[p.why] ?? p.why}</div></td>{!app && <td><b>{p.name}</b></td>}<td className="sm">{bytes(p.bytes)}<div className="mu">{bytes(p.added)} new</div></td><td className="sm">{p.store}</td>
               <td className="end"><button className="btn sm" onClick={() => setPoint(p)}>Open</button></td></tr>
           ))}</tbody></table></div>}
           {points.length > 200 && <p className="pad mu sm">The newest 200 are shown.</p>}
@@ -161,7 +161,7 @@ function PointModal({ p, servers, onClose, reload }: { p: Point; servers: Server
   const over = (part: string) => { onClose(); destroy('backup.restore', `${p.id}:${part}`, reload) }
   const hasDB = !!p.detail.dbs?.length
   return (
-    <Modal title={`${p.kind === 'mail' ? 'Mail on ' : ''}${p.name}, ${when(p.at)}`} onClose={onClose}>
+    <Modal title={`${p.name}, ${when(p.at)}`} onClose={onClose}>
       <span className="mu">{bytes(p.bytes)} in {p.store}, made {why[p.why] ?? p.why}.{hasDB && ` With ${p.detail.dbs!.map((d) => d.name).join(', ')}.`}</span>
       {p.kind === 'panel' && <div className="note">This is the panel's own database, with all settings and keys. It's brought back from a terminal, with the recovery key; the README has the steps.</div>}
       {mode === '' && p.kind === 'app' && <>

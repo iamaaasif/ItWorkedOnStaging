@@ -2,16 +2,39 @@
 
 An internal panel that manages many servers from one place. One Go binary serves the dashboard, and a small Go agent runs on each server.
 
-## What works today
+## What it does
 
-- **Servers:** attach any Ubuntu 22.04 or 24.04 server with one command. Live CPU, memory, disk and network; start, stop and restart of an allowed list of services.
-- **Node.js apps:** deploy from Git with live build output, a health check before traffic switches, no downtime, and rollback to any of the last five releases. Each app runs as its own Linux user.
+- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, restarts, droplet snapshots.
+- **Existing servers:** see [below](#servers-that-already-run-something).
+- **Apps:** Node.js, WordPress, PHP and static sites. Apps from Git build into releases, switch over without downtime and roll back to any of the last five. Each app runs as its own Linux user. Scheduled commands per app.
+- **Domains:** the panel makes the Cloudflare record and a Let's Encrypt certificate, and renews it. Redirects, password protection, hiding from search engines, wildcard names. A record that exists already is never replaced without a confirmation.
+- **Databases:** MariaDB on the server, or a database and user of its own on a DigitalOcean managed MySQL or PostgreSQL cluster, over TLS. The login goes into the app's env vars.
+- **Backups:** files and databases, encrypted, to Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 service. Schedules and retention per app, restore over the live app or as a copy next to it, bring an app back after its server is gone, downloads as zip and SQL. The panel backs itself up too.
+- **Mail:** domains, mailboxes, aliases, size limits, outgoing queue and live log, with Postfix, Dovecot and Rspamd. Checks MX, SPF, DKIM, DMARC, reverse name, port 25 and blocklists, and writes the records to Cloudflare. Or only sending through a provider.
+- **Break-in protection:** fail2ban for SSH, website and WordPress logins, scanners and mail, with a list of blocked addresses, blocking and unblocking.
 - **Env vars:** grouped by product, with production and staging kept apart. Shared and per-app values, encrypted secrets, `.env` import, history and undo.
-- **Files:** browse, search and download per app, and edit what is in `shared/`. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
-- **DigitalOcean:** lists droplets, App Platform apps and managed databases. App Platform apps can be deployed, restarted and rolled back.
+- **Files:** browse, search, edit, upload, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
+- **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps can be deployed, restarted and rolled back, never deleted.
+- **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built yet: domains, Cloudflare DNS and SSL, backups, WordPress and PHP, creating or resizing droplets, alerts by email or chat, webhooks for deploy on push, and more than one user.
+Not built: more than one user, deploy on push, a web terminal, webmail, a database browser, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+
+## Servers that already run something
+
+The agent looks around before it does anything. If it finds websites, a control panel, apps, databases or mail, it starts **watch-only**: it shows what it found and refuses every change, whatever the panel asks. Allowing changes takes a two-step confirmation on the server's page.
+
+| | Fresh Ubuntu server | Existing Ubuntu server, changes allowed | Watch-only, or another system |
+| --- | --- | --- | --- |
+| Live numbers, services, what is installed | Yes | Yes | Yes |
+| List of sites, apps, databases, mail found there | Yes | Yes | Yes |
+| New Node.js apps, databases, backups of those apps | Yes | Yes, on local ports | No |
+| New WordPress, PHP and static sites | Yes | Only where Nginx is the web server | No |
+| Domains, on ports 80 and 443 | Yes | Only where Nginx is the web server, next to the sites it has. Beside OpenLiteSpeed (CyberPanel) or Apache the panel leaves those ports alone | No |
+| Mail server | Yes | Not where other mail software is set up | No |
+| Firewall | Yes | Only if it's off or already `ufw`; ports in use are pointed out first | Shown |
+| fail2ban | Yes | Yes; rules set up by hand stay | Shown |
+| Deploying, editing or backing up the sites that were there before | | No, they are only listed | No |
 
 ## Install
 
@@ -53,27 +76,41 @@ Keep the dashboard off the open internet: put it behind Cloudflare Access or a V
 | `IWOS_TRUST_PROXY` | nobody | Proxies whose client address header is believed |
 | `IWOS_MASTER_KEY_FILE` | `master.key` in the data folder | Keep the key apart from the database if you can |
 
-**Back up the data folder.** Without `master.key` the stored secrets can't be read, and whoever holds both the key and the database can read them. Without the `pki` folder every server has to be attached again.
+The panel needs to reach the internet over HTTPS: Cloudflare, Let's Encrypt, DigitalOcean, your storage, and GitHub once to download restic.
 
-### DigitalOcean token
+### Tokens
 
-Make a custom-scoped token with `app:read`, `app:update`, `database:read` and `droplet:read`, and no delete scopes. Paste it under Settings.
+Paste these under Settings. Each needs a 2FA code, is stored encrypted and is never shown again.
+
+**DigitalOcean**, a custom-scoped token:
+
+| For | Scopes |
+| --- | --- |
+| Seeing everything, App Platform deploys | `app:read`, `app:update`, `database:read`, `droplet:read` |
+| Databases on managed clusters | `database:create`, `database:update`, `database:view_credentials` |
+| Creating, snapshotting and destroying droplets | `droplet:create`, `droplet:update`, `droplet:delete`, `image:create`, `snapshot:read`, `ssh_key:read`, `regions:read`, `sizes:read`, `actions:read` |
+
+Leave out the delete scopes of apps and databases.
+
+**Cloudflare**, an API token with `Zone: Read` and `DNS: Edit` on the zones you want here. `Zone Settings: Read` is optional and lets the panel warn about a weak SSL mode.
+
+**Backup storage**, a key that can read and write one bucket, added under Backups.
+
+### If the panel is lost
+
+The first backup destination also gets a daily backup of the panel itself: database, keys and certificates. It opens with the **recovery key** shown under Backups, so keep that key in a password manager. To bring the panel back, install it on a new machine and, before starting it:
+
+    export RESTIC_PASSWORD='the recovery key' AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+    restic -r s3:https://ENDPOINT/BUCKET/panel restore latest --target /tmp/panel
+    mkdir -p /var/lib/iwos-panel
+    cp -r $(dirname $(find /tmp/panel -name panel.db))/* /var/lib/iwos-panel/
+    chmod -R go-rwx /var/lib/iwos-panel && rm -r /tmp/panel
+
+Point the name in `IWOS_AGENT_HOST` at the new machine and the servers reconnect by themselves. The region goes in `AWS_DEFAULT_REGION` if the storage needs one.
 
 ## How apps run
 
 An app must listen on the `PORT` env var. Each app has two neighbouring ports, starting at 4100. A deploy starts the new release on the free one, checks it, then points nginx at it.
-
-Until domains are built in, add your own nginx site on the server for each app:
-
-    server {
-      listen 80;
-      server_name app.example.com;
-      location / {
-        proxy_pass http://iwos_my-app;   # iwos_ plus the app's name
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-      }
-    }
 
 Files that must survive a deploy, such as uploads, belong in `shared/`.
 
@@ -81,13 +118,18 @@ Files that must survive a deploy, such as uploads, belong in `shared/`.
 
 - The agent dials out to the panel over mutual TLS. It accepts a fixed list of typed operations and has no "run this command".
 - Removing something takes a preview of what goes, then the typed name, and a 2FA code for the serious ones. If the thing changes in between, the preview has to be made again.
-- The DigitalOcean client can only send GET and POST, so it can't delete an app, a database or a droplet.
+- The DigitalOcean client refuses to send any delete except for one droplet, and any change to a cluster except adding a trusted source. So it can't delete an app or a database cluster.
+- Restoring over a live app, removing a database and destroying a droplet make a backup first, and stop if that fails.
+- Cloudflare records the panel didn't make are left alone unless you confirm. Its own carry a comment.
+- Firewall and SSH changes go back by themselves if the agent can't reach the panel afterwards.
 - Detaching a server leaves the server and its apps running.
 
 ## Working on it
 
     make test   # unit tests
-    make e2e    # attaches, deploys, breaks and restores on a real Ubuntu 24.04 in Docker (needs root)
+    make box    # the agent's work, in a real Ubuntu 24.04 in Docker (needs root)
+    make e2e    # panel and agents together, with stand-ins for DigitalOcean, Cloudflare,
+                # Let's Encrypt and S3 (needs Docker and root)
     make dev    # panel plus the UI with hot reload
 
 `IWOS_KEEP=/some/folder make e2e` holds the test system up for a look around, until a file named `stop` appears in that folder.
@@ -98,4 +140,6 @@ Files that must survive a deploy, such as uploads, belong in `shared/`.
 | `internal/panel` | API, database, jobs, confirmation, DigitalOcean |
 | `internal/agent` | What runs on each server |
 | `internal/wire` | The protocol between them |
+| `internal/restic` | Backups, used by both |
 | `web/` | React UI, embedded in the panel |
+| `test/` | Tests in containers and the stand-ins they use |

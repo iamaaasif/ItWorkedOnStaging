@@ -72,7 +72,11 @@ func (p *Panel) handleSecuritySave(w http.ResponseWriter, r *http.Request, s *se
 	if err := in.Validate(); err != nil {
 		return userErr(400, sentence(err))
 	}
-	what := fmt.Sprintf("firewall %t, web %s, SSH from %s, keys only %t", in.Firewall, in.Web, strings.Join(in.SSHFrom, " "), in.SSHKeysOnly)
+	from := strings.Join(in.SSHFrom, " ")
+	if from == "" {
+		from = "anywhere"
+	}
+	what := fmt.Sprintf("firewall %t, web %s, SSH from %s, keys only %t", in.Firewall, in.Web, from, in.SSHKeysOnly)
 	return p.serverJob(w, r, s, "security", "Apply the settings of", what, func(ctx context.Context, sv *Server, out func(wire.Progress)) error {
 		return p.call(ctx, sv.ID, wire.OpSecurityApply, in, nil, progress(out))
 	})

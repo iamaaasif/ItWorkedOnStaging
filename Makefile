@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web panel agent test e2e dev clean
+.PHONY: all web panel agent helpers test box e2e dev clean
 all: web panel agent
 
 web:
@@ -20,8 +20,15 @@ test:
 
 # Starts a real Ubuntu 24.04 with systemd in Docker and drives the panel and
 # agent through it. Needs Docker and root.
-e2e: panel agent
-	go test -tags e2e -count=1 -v ./test/e2e
+e2e: panel agent helpers
+	go test -tags e2e -count=1 -timeout 40m -v ./test/e2e
+
+# The agent's own tests, inside a container. PATTERN picks some of them.
+box: helpers
+	bash test/box.sh '$(PATTERN)'
+
+helpers:
+	cd test/helpers && CGO_ENABLED=0 go build -o ../../bin/helpers .
 
 dev: agent
 	IWOS_AGENT_HOST=127.0.0.1 go run ./cmd/iwos-panel & cd web && npm run dev

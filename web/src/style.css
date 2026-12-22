@@ -137,6 +137,7 @@ td.end { text-align: right }
   .page { padding: 16px } .top { padding: 10px 16px }
   .btn, .nav, .inp { min-height: 40px }
   .keys { display: none }
+  .line:has(> .btn) { flex-wrap: wrap } .line:has(> .btn) > .grow { flex-basis: 170px }
   .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)) }
   /* One variable per block instead of a sideways scroll. */
   .env { min-width: 0 } .env thead { display: none }
@@ -149,3 +150,5 @@ td.end { text-align: right }
 summary { cursor: pointer }
 .kind { cursor: pointer; position: relative } .kind .sr { left: 0; opacity: 0 }
 .kind.on { border-color: var(--ac); background: var(--acb) } .kind:has(:focus-visible) { outline: 2px solid var(--ac); outline-offset: 2px }
+.pairs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)) }
+.kinds { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)) }

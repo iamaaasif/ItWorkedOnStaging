@@ -45,7 +45,7 @@ function SecurityForm({ s, now, watching }: { s: Server; now: Security; watching
   const act = useAction()
   const up = (p: Partial<Security>) => set({ ...f, ...p })
   const open = new Set([now.sshPort, ...(f.web === 'none' ? [] : [80, 443]), ...words(also).map(Number)])
-  const cut = (now.listening ?? []).filter((l) => !open.has(l.port))
+  const cut = (now.listening ?? []).filter((l) => !open.has(l.port) && !(now.firewall && now.rules?.some((r) => new RegExp(`\\b${l.port}\\b`).test(r))))
   return (
     <Panel title="Firewall and system" side={<Tone level={now.firewall ? 'ok' : 'wa'}>{now.firewall ? 'Firewall on' : 'Firewall off'}</Tone>}>
       <form className="pad col" onSubmit={(e) => { e.preventDefault(); act.run(async () => watch((await api<Job>('PUT', `/servers/${s.id}/security`, { ...f, sshFrom: words(from), also: words(also).map(Number) })).id)) }}>

@@ -59,7 +59,7 @@ function Cloudflare() {
   const act = useAction()
   const save = (token: string) => act.run(async () => { await api('PUT', '/cloudflare/token', { token, code: f.code }); set({ token: '', code: '' }); toast(token ? 'Cloudflare connected.' : 'Cloudflare disconnected.'); reload() })
   return (
-    <Panel title="Cloudflare" side={data && <Tone level={data.connected ? 'ok' : ''}>{data.connected ? `Connected, ${data.zones?.length ?? 0} zones` : 'Not connected'}</Tone>}>
+    <Panel title="Cloudflare" side={data && <Tone level={data.connected ? 'ok' : ''}>{data.connected ? `Connected, ${data.zones?.length ?? 0} ${data.zones?.length === 1 ? 'zone' : 'zones'}` : 'Not connected'}</Tone>}>
       <form className="pad col" style={{ maxWidth: 620 }} onSubmit={(e) => { e.preventDefault(); save(f.token) }}>
         {error && <Err text={error} />}
         <span className="mu">Used for DNS records and for certificates from Let's Encrypt. Make an API token with <span className="mono">Zone: Read</span> and <span className="mono">DNS: Edit</span>, for only the zones you want here. <span className="mono">Zone Settings: Read</span> is optional and lets the panel warn about a weak SSL mode.</span>

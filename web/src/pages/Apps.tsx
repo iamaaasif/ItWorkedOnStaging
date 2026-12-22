@@ -141,8 +141,8 @@ export function NewApp() {
           go(`/apps/${r.id}`); watch(r.job.id)
         })
       }}>
-        <div className="cards" role="radiogroup" aria-label="Kind of app">{KINDS.map(([k, name, about]) => <label key={k} className={`pn card kind ${spec.kind === k ? 'on' : ''}`}><input type="radio" name="kind" className="sr" checked={spec.kind === k} onChange={() => pick(k)} /><b>{name}</b><span className="mu sm">{about}</span></label>)}</div>
-        <div className="fields">
+        <div className="cards kinds" role="radiogroup" aria-label="Kind of app">{KINDS.map(([k, name, about]) => <label key={k} className={`pn card kind ${spec.kind === k ? 'on' : ''}`}><input type="radio" name="kind" className="sr" checked={spec.kind === k} onChange={() => pick(k)} /><b>{name}</b><span className="mu sm">{about}</span></label>)}</div>
+        <div className="fields pairs">
           <Field label="Name" hint="Lower-case letters, digits and dashes. It can't be changed later."><input className="inp mono" required autoFocus value={f.name} onChange={(e) => set({ ...f, name: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} placeholder="dakly-api" maxLength={28} /></Field>
           <Field label="Product"><select className="inp" required value={f.product} onChange={(e) => set({ ...f, product: e.target.value })}><option value="">Pick one</option>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
           <Field label="Environment"><select className="inp" value={f.environment} onChange={(e) => set({ ...f, environment: e.target.value as Env })}><option value="production">Production</option><option value="staging">Staging</option></select></Field>
@@ -153,7 +153,7 @@ export function NewApp() {
           <Field label="Domain" hint={manual ? "Cloudflare isn't connected, so you set the DNS record yourself and the site has no HTTPS." : wp ? 'Must be in Cloudflare. It gets a DNS record and a certificate.' : 'Optional. It gets a DNS record and a certificate.'}><input className="inp mono" required={wp} value={f.host} onChange={(e) => set({ ...f, host: e.target.value })} placeholder="app.example.com" /></Field>
           {spec.kind !== 'static' && <DatabaseSelect value={f.database} set={(database) => set({ ...f, database })} clusters={dos} mysql={wp} need={wp} />}
         </div>
-        {wp && <><div className="fields">
+        {wp && <><div className="fields pairs">
           <Field label="Site title"><input className="inp" required value={f.title} onChange={(e) => set({ ...f, title: e.target.value })} /></Field>
           <Field label="WordPress user"><input className="inp" required autoComplete="off" value={f.user} onChange={(e) => set({ ...f, user: e.target.value })} /></Field>
           <Field label="Email"><input className="inp" type="email" required value={f.email} onChange={(e) => set({ ...f, email: e.target.value })} /></Field>

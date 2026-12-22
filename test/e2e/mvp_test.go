@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -473,7 +474,7 @@ X`)
 	if out := get(boxB, "blog.example.test", "/"); !strings.Contains(out, "Before the backup") || !strings.HasSuffix(out, "[200]") {
 		t.Fatalf("recovered site: %.500s", out)
 	}
-	if r := records(); !strings.Contains(r, `"blog.example.test","content":"`+ipB) {
+	if r := records(); !regexp.MustCompile(`"content":"` + regexp.QuoteMeta(ipB) + `","id":"[^"]*","name":"blog\.example\.test"`).MatchString(r) {
 		t.Fatalf("the domain didn't follow: %s", r)
 	}
 	_, au := e.req("GET", "/api/audit", nil)

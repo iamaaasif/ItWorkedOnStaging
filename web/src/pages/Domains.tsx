@@ -123,7 +123,7 @@ function Records({ zone, onClose }: { zone: Zone; onClose: () => void }) {
       {data && ['off', 'flexible'].includes(data.ssl) && <div className="note wa">Cloudflare's SSL mode is {data.ssl} for this zone, so traffic between Cloudflare and your servers isn't encrypted. Set it to Full (strict) in Cloudflare; the panel's certificates work with that.</div>}
       <input className="inp" aria-label="Filter records" placeholder="Filter" value={q} onChange={(e) => setQ(e.target.value)} />
       {!data ? <Loading error={error} /> : <div className="scroll" style={{ maxHeight: 440 }}><table><thead><tr><th>Type</th><th>Name</th><th>Content</th><th /></tr></thead><tbody>{list.map((r) => (
-        <tr key={r.id}><td className="mono">{r.type}</td><td className="mono wrap">{r.name}</td><td className="mono wrap">{r.priority !== undefined && `${r.priority} `}{r.content}</td><td className="end">{r.proxied && <span className="chip">proxied</span>} {r.comment.includes('ItWorkedOnStaging') && <span className="chip ok">panel</span>}</td></tr>
+        <tr key={r.id}><td className="mono">{r.type}</td><td className="mono" style={{ whiteSpace: 'nowrap' }}>{r.name}</td><td className="mono wrap">{r.priority !== undefined && `${r.priority} `}{r.content}</td><td className="end">{r.proxied && <span className="chip">proxied</span>} {r.comment.includes('ItWorkedOnStaging') && <span className="chip ok">panel</span>}</td></tr>
       ))}</tbody></table></div>}
       <span className="mu sm">Shown only. The panel changes just the records marked “panel”; edit others in Cloudflare.</span>
     </Modal>
