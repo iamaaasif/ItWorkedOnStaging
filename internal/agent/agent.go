@@ -37,6 +37,8 @@ type Agent struct {
 	Drain    time.Duration
 	// WordPress is where its releases are downloaded from.
 	WordPress string
+	// MailProbe is a mail server used to see whether mail can leave directly.
+	MailProbe string
 	Log       *slog.Logger
 
 	locks  sync.Map
@@ -52,7 +54,7 @@ func New(version string) *Agent {
 	if wp == "" {
 		wp = "https://wordpress.org"
 	}
-	return &Agent{Version: version, WordPress: wp, StateDir: "/var/lib/iwos-agent", AppsDir: "/srv/iwos/apps", TrashDir: "/srv/iwos/trash",
+	return &Agent{Version: version, WordPress: wp, MailProbe: "gmail-smtp-in.l.google.com:25", StateDir: "/var/lib/iwos-agent", AppsDir: "/srv/iwos/apps", TrashDir: "/srv/iwos/trash",
 		NodeDir: "/opt/iwos/node", Drain: 3 * time.Second, Log: slog.Default()}
 }
 
@@ -94,6 +96,16 @@ func (a *Agent) Enroll(ctx context.Context, panel, pin, token string) error {
 		return err
 	}
 	cfg, _ := json.Marshal(config{Panel: panel})
+	if !exists(a.file("mode")) { // a server attached again keeps the mode it had
+		mode := wire.ModeManage
+		if existing(a.survey(ctx)) {
+			mode = wire.ModeWatch
+			fmt.Println("This server already runs something, so it is attached as watch-only. Nothing on it is changed.")
+		}
+		if err := writeAtomic(a.file("mode"), []byte(mode+"\n"), 0o600, 0, 0); err != nil {
+			return err
+		}
+	}
 	return errors.Join(
 		writeAtomic(a.file("agent.key"), key, 0o600, 0, 0),
 		writeAtomic(a.file("agent.crt"), []byte(rep.Cert), 0o600, 0, 0),
@@ -159,7 +171,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	go func() {
 		for {
-			a.emptyTrash(ctx)
+			if a.mode() != wire.ModeWatch {
+				a.emptyTrash(ctx)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -211,7 +225,7 @@ func (a *Agent) link(ctx context.Context, panel string) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
-		if peer.Event(ctx, wire.EvHello, hello(a.Version)) != nil {
+		if peer.Event(ctx, wire.EvHello, a.hello()) != nil {
 			return
 		}
 		a.Log.Info("linked", "panel", panel)
@@ -266,7 +280,14 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		defer f.Close()
 		return fn(f)
 	}
+	if a.mode() == wire.ModeWatch && !wire.ReadOnly[op] {
+		return nil, errors.New("this server is watch-only, so the agent changes nothing on it; allow changes on the server's page first")
+	}
 	switch op {
+	case wire.OpSurvey:
+		return a.survey(ctx), nil
+	case wire.OpModeSet:
+		return into(body, func(r wire.Mode) (any, error) { return nil, a.setMode(r.Mode) })
 	case wire.OpServices:
 		return services(ctx)
 	case wire.OpServiceAction:
@@ -374,7 +395,24 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 	case wire.OpSecurityApply:
 		return into(body, func(r wire.Security) (any, error) { return nil, a.applySecurity(ctx, r, emit) })
 	case wire.OpMailApply:
-		return into(body, func(r wire.MailRelay) (any, error) { return nil, a.applyMail(ctx, r, emit) })
+		return into(body, func(r wire.MailSetup) (any, error) { return a.applyMail(ctx, r, emit) })
+	case wire.OpMailStatus:
+		return a.mailStatus(ctx)
+	case wire.OpMailQueue:
+		return into(body, func(r wire.MailQueue) (any, error) { return nil, mailQueueAction(ctx, r) })
+	case wire.OpMailLogs:
+		return nil, mailLogs(ctx, emit)
+	case wire.OpMailBackup:
+		return into(body, func(r wire.MailBackup) (any, error) { return a.backupMail(ctx, r, emit) })
+	case wire.OpMailRestore:
+		return into(body, func(r wire.MailRestore) (any, error) { return nil, a.restoreMail(ctx, r, emit) })
+
+	case wire.OpGuard:
+		return a.guard(ctx)
+	case wire.OpGuardApply:
+		return into(body, func(r wire.Guard) (any, error) { return nil, a.applyGuard(ctx, r, emit) })
+	case wire.OpGuardBan:
+		return into(body, func(r wire.GuardBan) (any, error) { return nil, a.ban(ctx, r) })
 	case wire.OpReboot:
 		return nil, reboot(ctx)
 	case wire.OpAgentUpdate:

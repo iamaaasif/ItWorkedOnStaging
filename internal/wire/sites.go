@@ -33,7 +33,6 @@ const (
 
 	OpSecurity      = "security.get"
 	OpSecurityApply = "security.apply"
-	OpMailApply     = "mail.apply"
 	OpReboot        = "server.reboot"
 	OpAgentUpdate   = "agent.update"
 
@@ -141,6 +140,8 @@ func (a AppSetup) Validate() error {
 		return errors.New("the WordPress user name can have letters, digits, dots and dashes")
 	case len(a.Password) < 12 || strings.ContainsAny(a.Password+a.Title+a.Email, "\n\r\x00"):
 		return errors.New("the WordPress password needs at least 12 characters")
+	case strings.ContainsAny(a.Password, "'\"\\"): // WordPress versions differ in how they hash these
+		return errors.New("the WordPress password can't have quotes or backslashes in it")
 	case !strings.Contains(a.Email, "@") || strings.HasPrefix(a.Email, "-"):
 		return errors.New("enter an email address for the WordPress user")
 	}
@@ -297,8 +298,8 @@ type Security struct {
 	Firewall    bool     `json:"firewall"`
 	SSHFrom     []string `json:"sshFrom"` // addresses; empty means anywhere
 	Web         string   `json:"web"`     // all, cloudflare or none
+	Also        []int    `json:"also"`    // more ports open to everyone
 	SSHKeysOnly bool     `json:"sshKeysOnly"`
-	Fail2ban    bool     `json:"fail2ban"`
 	AutoUpdates bool     `json:"autoUpdates"`
 	RebootAt    string   `json:"rebootAt"` // "04:00" restarts for updates then; empty never
 	SwapMB      int      `json:"swapMB"`
@@ -307,6 +308,8 @@ type Security struct {
 	SSHPort     int      `json:"sshPort"` // read only
 	HasKeys     bool     `json:"hasKeys"` // read only: someone can log in with a key
 	Rules       []string `json:"rules"`   // read only
+	// Listening is read only: what a firewall could cut off.
+	Listening []OpenPort `json:"listening"`
 }
 
 var (
@@ -321,6 +324,11 @@ func (s Security) Validate() error {
 			return errors.New(a + " isn't an address such as 203.0.113.4 or 10.0.0.0/8")
 		}
 	}
+	for _, p := range s.Also {
+		if p < 1 || p > 65535 {
+			return errors.New("ports are between 1 and 65535")
+		}
+	}
 	switch {
 	case s.Web != "all" && s.Web != "cloudflare" && s.Web != "none":
 		return errors.New("pick who can reach the web ports")
@@ -332,32 +340,6 @@ func (s Security) Validate() error {
 		return errors.New("the time zone must look like Asia/Dhaka or UTC")
 	case !reLabel.MatchString(s.Hostname):
 		return errors.New("the hostname isn't valid")
-	}
-	return nil
-}
-
-// MailRelay is where a server's own mail goes out. An empty Host turns it off.
-type MailRelay struct {
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	User     string `json:"user"`
-	Password string `json:"password"`
-	From     string `json:"from"`
-	Test     string `json:"test,omitempty"` // send one test mail here
-}
-
-func (m MailRelay) Validate() error {
-	switch {
-	case m.Host == "":
-		return nil
-	case !ValidHost(m.Host):
-		return errors.New("the mail server's name isn't valid")
-	case m.Port < 1 || m.Port > 65535:
-		return errors.New("the mail port isn't valid")
-	case strings.ContainsAny(m.User+m.Password+m.From+m.Test, "\n\r\x00 \t") || strings.Contains(m.User, ":"):
-		return errors.New("the mail login has characters that can't be used")
-	case !strings.Contains(m.From, "@"):
-		return errors.New("enter the address mail should come from")
 	}
 	return nil
 }

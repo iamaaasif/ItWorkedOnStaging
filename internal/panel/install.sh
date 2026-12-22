@@ -7,27 +7,14 @@ main() {
   local token="${1:-}" panel='{{.Panel}}' pin='{{.Pin}}' arch
   [ -n "$token" ] || { echo "Usage: install.sh TOKEN" >&2; exit 2; }
   [ "$(id -u)" = 0 ] || { echo "Run this as root." >&2; exit 1; }
-  . /etc/os-release
-  case "${ID:-} ${VERSION_ID:-}" in
-    "ubuntu 22.04"|"ubuntu 24.04") ;;
-    *) echo "Only Ubuntu 22.04 and 24.04 are supported; this is ${PRETTY_NAME:-unknown}." >&2; exit 1 ;;
-  esac
+  [ -d /run/systemd/system ] || { echo "This server doesn't use systemd, which the agent needs." >&2; exit 1; }
+  # Other systems than Ubuntu 22.04 and 24.04 can be attached too, but the agent
+  # keeps those watch-only. The same goes for servers that already run sites.
   case "$(uname -m)" in
     x86_64) arch=amd64 ;;
     aarch64) arch=arm64 ;;
     *) echo "Unsupported processor: $(uname -m)" >&2; exit 1 ;;
   esac
-
-  local need=()
-  command -v git >/dev/null || need+=(git)
-  command -v ssh-keygen >/dev/null || need+=(openssh-client)
-  command -v xz >/dev/null || need+=(xz-utils)
-  if [ "${#need[@]}" -gt 0 ]; then
-    echo "Installing ${need[*]}"
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends ca-certificates "${need[@]}" >/dev/null
-  fi
 
   tmp="$(mktemp -d)" # not local: the trap runs after this function has ended
   trap 'rm -rf "$tmp"' EXIT

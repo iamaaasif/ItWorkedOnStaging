@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -75,6 +76,9 @@ func (a *Agent) installStack(ctx context.Context, want wire.Stack, emit func(any
 	}
 	defer unlock()
 	have := stack()
+	if w := otherWeb(listeners(ctx)); w != "" && (want.Nginx || len(want.PHP) > 0) && !have.Nginx {
+		return nil, errors.New(w + " already serves the web on this server, and Nginx would fight it for the same ports")
+	}
 	if err := timed(emit, "Package lists", func(line func(string)) error { return apt(ctx, line, "update") }); err != nil {
 		return nil, err
 	}
@@ -346,7 +350,7 @@ func (a *Agent) publish(ctx context.Context, s wire.AppSpec, st *appState, rel s
 		if err := a.saveState(app, *st); err != nil {
 			return err
 		}
-		if err := a.applyCron(s, vars, gid); err != nil {
+		if err := a.applyCron(ctx, s, vars, gid); err != nil {
 			line("Warning: the schedules weren't set up: " + err.Error())
 		}
 		if _, err := run(ctx, "systemctl", "reload-or-restart", "nginx"); err != nil { // picks up the new group
@@ -423,7 +427,7 @@ func cronFile(app string) string { return "/etc/cron.d/iwos-" + app }
 
 // applyCron writes an app's schedules. The commands sit in a script of their
 // own, so cron's own quoting rules don't matter.
-func (a *Agent) applyCron(s wire.AppSpec, vars []wire.EnvVar, gid int) error {
+func (a *Agent) applyCron(ctx context.Context, s wire.AppSpec, vars []wire.EnvVar, gid int) error {
 	jobs := s.Cron
 	workdir := filepath.Join(a.appDir(s.Name), "current")
 	path := "/usr/local/bin:/usr/bin:/bin"
@@ -444,8 +448,10 @@ func (a *Agent) applyCron(s wire.AppSpec, vars []wire.EnvVar, gid int) error {
 		}
 		return nil
 	}
-	if !exists("/etc/cron.d") {
-		return errors.New("cron isn't installed on this server")
+	if !exists("/usr/sbin/cron") { // droplets have it, minimal images don't
+		if err := aptInstall(ctx, func(string) {}, "cron"); err != nil {
+			return err
+		}
 	}
 	env, err := envFile(vars)
 	if err != nil {
@@ -460,10 +466,16 @@ func (a *Agent) applyCron(s wire.AppSpec, vars []wire.EnvVar, gid int) error {
 		fmt.Fprintf(&tab, "%s %s /bin/bash %s %d >> %s/cron.log 2>&1\n", c.When, appUser(s.Name), script, i, a.shared(s.Name))
 	}
 	sh.WriteString("esac\n")
-	return errors.Join(
+	if err := errors.Join(
 		writeAtomic(envPath, env, 0o640, 0, gid),
 		writeAtomic(script, []byte(sh.String()), 0o640, 0, gid),
-		writeAtomic(cronFile(s.Name), []byte(tab.String()), 0o644, 0, 0))
+		writeAtomic(cronFile(s.Name), []byte(tab.String()), 0o644, 0, 0)); err != nil {
+		return err
+	}
+	// Cron looks at whole seconds only, so it can miss a change made in the
+	// second it last looked. Jobs that are running are left alone by this.
+	_, err = run(ctx, "systemctl", "try-restart", "cron")
+	return err
 }
 
 // asApp runs a change inside an app's folder, confined to it.
@@ -566,12 +578,13 @@ func (a *Agent) setupWordPress(ctx context.Context, w wire.AppSetup, emit func(a
 	if err := a.prepareWeb(ctx, w.Spec, uid, gid); err != nil {
 		return err
 	}
-	if exists(filepath.Join(root, "wp-load.php")) {
-		return errors.New("WordPress is already installed in this app")
-	}
 	err = timed(emit, "Download WordPress", func(line func(string)) error {
 		if err := a.ensureWPCLI(ctx); err != nil {
 			return err
+		}
+		if exists(filepath.Join(root, "wp-load.php")) { // an earlier try got this far
+			line("The files are already here")
+			return nil
 		}
 		tar := filepath.Join(a.stateDir(app), "wordpress.tar.gz")
 		sum, err := fetch(ctx, a.WordPress+"/latest.tar.gz.sha1", 100)
@@ -606,7 +619,7 @@ func (a *Agent) setupWordPress(ctx context.Context, w wire.AppSetup, emit func(a
 			return err
 		}
 		defer os.Remove(pw)
-		script := "set -eu\n" + a.wp(w.Spec) + ` core install --url="$1" --title="$2" --admin_user="$3" --admin_email="$4" --skip-email --prompt=admin_password < "$CREDENTIALS_DIRECTORY/password" >/dev/null` +
+		script := "set -eu\nif " + a.wp(w.Spec) + " core is-installed 2>/dev/null; then echo 'WordPress is already installed in this app'; exit 1; fi\n" + a.wp(w.Spec) + ` core install --url="$1" --title="$2" --admin_user="$3" --admin_email="$4" --skip-email --prompt=admin_password < "$CREDENTIALS_DIRECTORY/password" >/dev/null` +
 			"\n" + a.wp(w.Spec) + " rewrite structure '/%postname%/' >/dev/null\n"
 		if err := a.sandbox(ctx, app, "install", script, root, "", 0, line, []string{"LoadCredential=password:" + pw}, w.URL, w.Title, w.User, w.Email); err != nil {
 			return err
@@ -690,14 +703,14 @@ var siteTmpl = template.Must(template.New("site").Parse(`# Managed by iwos-agent
     }
 {{end}}{{end}}server {
     listen 80;
-    listen [::]:80;
-    server_name {{.Host}};
+{{if .V6}}    listen [::]:80;
+{{end}}    server_name {{.Host}};
 {{.RealIP}}{{if .Cert}}    location / { return 301 https://$host$request_uri; }
 }
 server {
     listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    server_name {{.Host}};
+{{if .V6}}    listen [::]:443 ssl http2;
+{{end}}    server_name {{.Host}};
     ssl_certificate {{.Dir}}/{{.File}}.crt;
     ssl_certificate_key {{.Dir}}/{{.File}}.key;
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -713,14 +726,15 @@ server {
 const nginxCommon = `# Managed by iwos-agent.
 map $http_upgrade $iwos_connection { default upgrade; '' ''; }
 limit_req_zone $binary_remote_addr zone=iwos_login:5m rate=20r/m;
+include /etc/nginx/iwos/banned-*.conf;
 `
 
 func (a *Agent) renderSite(s wire.Site) ([]byte, error) {
 	v := struct {
 		wire.Site
 		AppName, Dir, File, Target, Proxy, Root, Socket, Log, RealIP string
-		WordPress                                                    bool
-	}{Site: s, AppName: "-", Dir: nginxDir, File: siteFile(s.Host), Log: "iwos-" + siteFile(s.Host)}
+		WordPress, V6                                                bool
+	}{Site: s, V6: exists("/proc/net/if_inet6"), AppName: "-", Dir: nginxDir, File: siteFile(s.Host), Log: "iwos-" + siteFile(s.Host)}
 	if s.Proxied {
 		v.RealIP = "    include " + nginxDir + "/cloudflare.conf;\n"
 	}
@@ -820,6 +834,16 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 	if !exists(nginxConf) {
 		return errors.New("Nginx isn't installed here yet; add it on the server's page")
 	}
+	if w := otherWeb(listeners(ctx)); w != "" {
+		return errors.New(w + " serves the web on this server, so the panel can't publish sites here")
+	}
+	if conf, err := run(ctx, "nginx", "-T"); err == nil {
+		for _, f := range nginxSites(conf) {
+			if f.Host == s.Host || slices.Contains(f.Aliases, s.Host) {
+				return fmt.Errorf("%s is already set up on this server in %s, which the panel didn't write; remove it there first", s.Host, f.Config)
+			}
+		}
+	}
 	a.nginxMu.Lock()
 	defer a.nginxMu.Unlock()
 	if err := os.MkdirAll(nginxDir, 0o755); err != nil {
@@ -854,7 +878,11 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 			files[up] = fileChange{upstreamText(s.App.Name, s.App.Port), 0o644}
 		}
 	}
-	return changeFiles(files, func() error { return reloadNginx(ctx) })
+	if err := changeFiles(files, func() error { return reloadNginx(ctx) }); err != nil {
+		return err
+	}
+	a.refreshGuard(ctx)
+	return nil
 }
 
 func (a *Agent) removeSite(ctx context.Context, host string) error {

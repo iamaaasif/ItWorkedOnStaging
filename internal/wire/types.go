@@ -54,6 +54,9 @@ type Hello struct {
 	Arch     string `json:"arch"`
 	CPUs     int    `json:"cpus"`
 	MemTotal uint64 `json:"memTotal"`
+	Mode     string `json:"mode"`
+	// Supported says whether the panel may change this kind of system at all.
+	Supported bool `json:"supported"`
 }
 
 type Metrics struct {

@@ -134,6 +134,18 @@ func (a *Agent) provision(ctx context.Context, s wire.AppSpec) (*wire.ProvisionR
 			return nil, err
 		}
 	}
+	var need []string
+	for bin, pkg := range map[string]string{"/usr/bin/git": "git", "/usr/bin/ssh-keygen": "openssh-client", "/usr/bin/xz": "xz-utils"} {
+		if !exists(bin) {
+			need = append(need, pkg)
+		}
+	}
+	if len(need) > 0 {
+		quiet := func(string) {}
+		if err := errors.Join(apt(ctx, quiet, "update"), aptInstall(ctx, quiet, need...)); err != nil {
+			return nil, err
+		}
+	}
 	key := filepath.Join(state, "deploy_key")
 	if _, err := os.Stat(key); errors.Is(err, os.ErrNotExist) {
 		if _, err := run(ctx, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "iwos-"+s.Name, "-f", key); err != nil {
@@ -279,7 +291,7 @@ rm -rf .git
 	}
 	live = true
 	if d.Spec.IsNode() {
-		if err := a.applyCron(d.Spec, d.Env, gid); err != nil {
+		if err := a.applyCron(ctx, d.Spec, d.Env, gid); err != nil {
 			_ = emit(wire.Progress{Step: "Schedules", Line: "Warning: " + err.Error()})
 		}
 	}
@@ -337,7 +349,7 @@ func (a *Agent) activate(ctx context.Context, d wire.Activate, emit func(any) er
 		return nil, err
 	}
 	if _, gid, err := ids(app); err == nil {
-		if err := a.applyCron(d.Spec, d.Env, gid); err != nil {
+		if err := a.applyCron(ctx, d.Spec, d.Env, gid); err != nil {
 			_ = emit(wire.Progress{Step: "Schedules", Line: "Warning: " + err.Error()})
 		}
 	}
@@ -785,6 +797,7 @@ func (a *Agent) emptyTrash(ctx context.Context) {
 		}
 		a.Log.Info("purged from trash", "app", e.Name())
 	}
+	purgeMail(limit)
 	apps, _ := os.ReadDir(a.AppsDir)
 	for _, e := range apps {
 		if f, err := a.openApp(e.Name()); err == nil {

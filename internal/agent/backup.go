@@ -207,7 +207,8 @@ func (a *Agent) restoreBackup(ctx context.Context, r wire.Restore, emit func(any
 					return os.Lchown(p, uid, gid)
 				})
 			}
-			if err := own(work + "/shared"); err != nil {
+			// restic gives the folder it restores into its own mode.
+			if err := errors.Join(own(work+"/shared"), os.Chmod(work+"/shared", 0o750)); err != nil {
 				return err
 			}
 			if err := a.asApp(app, func(f *appFiles) error { _, err := f.toTrash("shared", "replaced"); return err }); err != nil {
@@ -224,7 +225,7 @@ func (a *Agent) restoreBackup(ctx context.Context, r wire.Restore, emit func(any
 				}
 			}
 			if was.Live != "" && exists(work+"/release") {
-				if err := own(work + "/release"); err != nil {
+				if err := errors.Join(own(work+"/release"), os.Chmod(work+"/release", 0o750)); err != nil {
 					return err
 				}
 				if to := filepath.Join(a.appDir(app), "releases", was.Live); !exists(to) {

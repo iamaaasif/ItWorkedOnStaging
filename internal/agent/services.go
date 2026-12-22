@@ -13,7 +13,7 @@ import (
 )
 
 // Only these services can be seen or restarted. The panel can't widen the list.
-var managed = regexp.MustCompile(`^(nginx|apache2|lsws|lshttpd|php[0-9.]*-fpm|mariadb|mysql|redis-server|valkey-server|postgresql(@[0-9]+-main)?|fail2ban|cron|iwos-[a-z0-9-]+@[0-9]+)\.service$`)
+var managed = regexp.MustCompile(`^(nginx|apache2|lsws|lshttpd|php[0-9.]*-fpm|mariadb|mysql|redis-server|valkey-server|postgresql(@[0-9]+-main)?|fail2ban|postfix(@-)?|dovecot|rspamd|cron|iwos-[a-z0-9-]+@[0-9]+)\.service$`)
 
 func services(ctx context.Context) ([]wire.Service, error) {
 	out, err := run(ctx, "systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend", "--no-pager")

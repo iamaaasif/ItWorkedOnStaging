@@ -62,8 +62,8 @@ func diskFree(p string) (uint64, error) {
 	return st.Bavail * uint64(st.Bsize), err
 }
 
-func hello(version string) wire.Hello {
-	h := wire.Hello{Version: version, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemTotal: memInfo()["MemTotal"]}
+func (a *Agent) hello() wire.Hello {
+	h := wire.Hello{Version: a.Version, Mode: a.mode(), Supported: supported(), Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemTotal: memInfo()["MemTotal"]}
 	h.Hostname, _ = os.Hostname()
 	for l := range strings.Lines(readFile("/etc/os-release")) {
 		if v, ok := strings.CutPrefix(l, "PRETTY_NAME="); ok {

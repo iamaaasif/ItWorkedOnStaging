@@ -23,7 +23,6 @@ import (
 
 const (
 	sshdConf    = "/etc/ssh/sshd_config.d/00-iwos.conf" // the first value sshd reads wins
-	jailConf    = "/etc/fail2ban/jail.d/iwos.local"
 	updatesConf = "/etc/apt/apt.conf.d/52iwos-updates"
 	swapFile    = "/swapfile.iwos"
 	agentBin    = "/usr/local/bin/iwos-agent"
@@ -110,8 +109,8 @@ var ruleFrom = regexp.MustCompile(` from (\S+) `)
 func (a *Agent) security(ctx context.Context) (*wire.Security, error) {
 	cfg := sshd(ctx)
 	is := func(k, v string) bool { return len(cfg[k]) > 0 && cfg[k][0] == v }
-	s := &wire.Security{SSHFrom: []string{}, Web: "all", SSHPort: sshPorts(cfg)[0], HasKeys: hasKeys(ctx), Rules: []string{},
-		SSHKeysOnly: is("passwordauthentication", "no") && is("kbdinteractiveauthentication", "no"), Fail2ban: active(ctx, "fail2ban")}
+	s := &wire.Security{SSHFrom: []string{}, Web: "all", SSHPort: sshPorts(cfg)[0], HasKeys: hasKeys(ctx), Rules: []string{}, Also: []int{}, Listening: []wire.OpenPort{},
+		SSHKeysOnly: is("passwordauthentication", "no") && is("kbdinteractiveauthentication", "no")}
 	if exists("/usr/sbin/ufw") {
 		st, _ := run(ctx, "ufw", "status")
 		s.Firewall = strings.Contains(st, "Status: active")
@@ -120,9 +119,19 @@ func (a *Agent) security(ctx context.Context) (*wire.Security, error) {
 			s.Web = webMode(s.Rules)
 		}
 		for _, r := range s.Rules {
+			if n, ok := strings.CutPrefix(r, "ufw allow "); ok && strings.HasSuffix(r, "comment 'iwos-also'") {
+				if p, err := strconv.Atoi(strings.SplitN(n, "/", 2)[0]); err == nil {
+					s.Also = append(s.Also, p)
+				}
+			}
 			if m := ruleFrom.FindStringSubmatch(r); m != nil && strings.Contains(r, "comment 'iwos-ssh'") && !slices.Contains(s.SSHFrom, m[1]) {
 				s.SSHFrom = append(s.SSHFrom, m[1])
 			}
+		}
+	}
+	for _, l := range listeners(ctx) {
+		if p := (wire.OpenPort{Port: l.port, Program: l.prog}); l.public && !slices.Contains(s.Listening, p) {
+			s.Listening = append(s.Listening, p)
 		}
 	}
 	apt, _ := run(ctx, "apt-config", "dump")
@@ -141,7 +150,7 @@ func (a *Agent) security(ctx context.Context) (*wire.Security, error) {
 	s.Timezone = "UTC"
 	if l, err := os.Readlink("/etc/localtime"); err == nil {
 		if _, z, ok := strings.Cut(l, "zoneinfo/"); ok {
-			s.Timezone = strings.TrimPrefix(z, "Etc/")
+			s.Timezone = strings.TrimPrefix(strings.Trim(z, "/"), "Etc/")
 		}
 	}
 	s.Hostname, _ = os.Hostname()
@@ -164,12 +173,17 @@ func (a *Agent) applySecurity(ctx context.Context, s wire.Security, emit func(an
 	if s.SSHKeysOnly && !cur.SSHKeysOnly && !cur.HasKeys {
 		return errors.New("nobody who can manage this server has an SSH key on it yet, so turning passwords off would lock you out")
 	}
+	if s.Firewall {
+		if exists("/usr/sbin/csf") || active(ctx, "firewalld") {
+			return errors.New("this server already has another firewall, so ufw would fight with it")
+		}
+	}
 	var need []string
 	for _, p := range []struct {
 		want bool
 		bin  string
 		pkg  string
-	}{{s.Firewall, "/usr/sbin/ufw", "ufw"}, {s.Fail2ban, "/usr/bin/fail2ban-server", "fail2ban"}, {s.AutoUpdates, "/usr/bin/unattended-upgrade", "unattended-upgrades"}} {
+	}{{s.Firewall, "/usr/sbin/ufw", "ufw"}, {s.AutoUpdates, "/usr/bin/unattended-upgrade", "unattended-upgrades"}} {
 		if p.want && !exists(p.bin) {
 			need = append(need, p.pkg)
 		}
@@ -208,23 +222,6 @@ func (a *Agent) applySecurity(ctx context.Context, s wire.Security, emit func(an
 			}
 			line("Changed. People who are signed in now stay signed in.")
 			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	if s.Fail2ban || cur.Fail2ban {
-		if err := timed(emit, "Fail2ban", func(line func(string)) error {
-			if !s.Fail2ban {
-				_, err := run(ctx, "systemctl", "disable", "--now", "fail2ban")
-				return err
-			}
-			text := "# Managed by iwos-agent.\n[sshd]\nenabled = true\nbackend = systemd\nmaxretry = 5\nfindtime = 10m\nbantime = 1h\n"
-			if err := writeAtomic(jailConf, []byte(text), 0o644, 0, 0); err != nil {
-				return err
-			}
-			_, err1 := run(ctx, "systemctl", "enable", "fail2ban")
-			_, err2 := run(ctx, "systemctl", "restart", "fail2ban")
-			return errors.Join(err1, err2)
 		}); err != nil {
 			return err
 		}
@@ -291,7 +288,7 @@ func (a *Agent) applySecurity(ctx context.Context, s wire.Security, emit func(an
 
 // firewallRules are the ones the panel looks after. Rules people added by hand
 // carry no iwos comment and are left alone.
-func firewallRules(s wire.Security, ports []int) [][]string {
+func firewallRules(s wire.Security, ports []int, mail bool) [][]string {
 	var out [][]string
 	for _, p := range ports {
 		port := strconv.Itoa(p)
@@ -310,6 +307,12 @@ func firewallRules(s wire.Security, ports []int) [][]string {
 			out = append(out, []string{"allow", "from", r, "to", "any", "port", "80,443", "proto", "tcp", "comment", "iwos-web"})
 		}
 	}
+	for _, p := range s.Also {
+		out = append(out, []string{"allow", strconv.Itoa(p) + "/tcp", "comment", "iwos-also"})
+	}
+	if mail {
+		out = append(out, []string{"allow", wire.MailPorts + "/tcp", "comment", "iwos-mail"})
+	}
 	return out
 }
 
@@ -327,7 +330,11 @@ func applyFirewall(ctx context.Context, s wire.Security, line func(string)) erro
 		return err
 	}
 	want := map[string]bool{}
-	for _, r := range firewallRules(s, sshPorts(sshd(ctx))) { // new rules first, so nothing is cut off in between
+	v6 := exists("/proc/net/if_inet6")
+	for _, r := range firewallRules(s, sshPorts(sshd(ctx)), exists(dovecotConf)) { // new rules first, so nothing is cut off in between
+		if !v6 && len(r) > 2 && r[1] == "from" && strings.Contains(r[2], ":") {
+			continue // ufw refuses these where IPv6 is off
+		}
 		if _, err := run(ctx, "ufw", r...); err != nil {
 			return err
 		}
@@ -387,121 +394,6 @@ func setSwap(ctx context.Context, mb int) error {
 func reboot(ctx context.Context) error {
 	_, err := run(ctx, "systemd-run", "--quiet", "--on-active=2", "systemctl", "reboot")
 	return err
-}
-
-// --- outgoing mail
-
-const mailMark = "# Managed by iwos-agent"
-
-func (a *Agent) applyMail(ctx context.Context, m wire.MailRelay, emit func(any) error) error {
-	if err := m.Validate(); err != nil {
-		return err
-	}
-	unlock, err := a.lock("/system")
-	if err != nil {
-		return errors.New("another change to this server is still running")
-	}
-	defer unlock()
-	const main = "/etc/postfix/main.cf"
-	if exists(main) && !strings.HasPrefix(readFile(main), mailMark) {
-		return errors.New("Postfix was already set up on this server by hand, so the panel leaves it alone")
-	}
-	if m.Host == "" {
-		if exists(main) {
-			_, err := run(ctx, "systemctl", "disable", "--now", "postfix")
-			return err
-		}
-		return nil
-	}
-	return timed(emit, "Mail", func(line func(string)) error {
-		if !exists("/usr/sbin/postfix") {
-			if err := apt(ctx, line, "update"); err != nil {
-				return err
-			}
-			if err := pipe(ctx, strings.NewReader("postfix postfix/main_mailer_type select No configuration\n"), io.Discard, nil, "debconf-set-selections"); err != nil {
-				return err
-			}
-			if err := aptInstall(ctx, line, "postfix", "libsasl2-modules", "ca-certificates"); err != nil {
-				return err
-			}
-		}
-		host, _ := os.Hostname()
-		if !strings.Contains(host, ".") {
-			host += ".localdomain"
-		}
-		hop := fmt.Sprintf("[%s]:%d", m.Host, m.Port)
-		wrapper := "no"
-		if m.Port == 465 {
-			wrapper = "yes"
-		}
-		// Only programs on this server can hand in mail, and all of it leaves
-		// through the relay over a checked TLS connection.
-		text := fmt.Sprintf(`%s. Changes here are overwritten.
-compatibility_level = 3.6
-myhostname = %s
-mydestination =
-inet_interfaces = loopback-only
-mynetworks = 127.0.0.0/8 [::1]/128
-relayhost = %s
-smtp_sasl_auth_enable = %s
-smtp_sasl_password_maps = hash:/etc/postfix/iwos-sasl
-smtp_sasl_security_options = noanonymous
-smtp_tls_security_level = secure
-smtp_tls_wrappermode = %s
-smtp_tls_CAfile = /etc/ssl/certs/ca-certificates.crt
-sender_canonical_classes = envelope_sender, header_sender
-sender_canonical_maps = regexp:/etc/postfix/iwos-sender
-alias_maps =
-maximal_queue_lifetime = 1d
-`, mailMark, host, hop, map[bool]string{true: "yes", false: "no"}[m.User != ""], wrapper)
-		if err := errors.Join(
-			writeAtomic("/etc/postfix/iwos-sasl", []byte(hop+" "+m.User+":"+m.Password+"\n"), 0o600, 0, 0),
-			writeAtomic("/etc/postfix/iwos-sender", []byte("/.+/ "+m.From+"\n"), 0o644, 0, 0),
-			writeAtomic(main, []byte(text), 0o644, 0, 0),
-		); err != nil {
-			return err
-		}
-		if _, err := run(ctx, "postmap", "hash:/etc/postfix/iwos-sasl"); err != nil {
-			return err
-		}
-		if _, err := run(ctx, "postfix", "check"); err != nil {
-			return err
-		}
-		_, err1 := run(ctx, "systemctl", "enable", "postfix")
-		_, err2 := run(ctx, "systemctl", "restart", "postfix")
-		if err := errors.Join(err1, err2); err != nil {
-			return err
-		}
-		line("Mail from this server now goes out through " + m.Host)
-		if m.Test == "" {
-			return nil
-		}
-		msg := "To: " + m.Test + "\nSubject: Test mail from " + host + "\n\nMail from this server works.\n"
-		if err := pipe(ctx, strings.NewReader(msg), io.Discard, nil, "/usr/sbin/sendmail", "-t", "-i"); err != nil {
-			return err
-		}
-		for range 20 {
-			time.Sleep(time.Second)
-			q, err := run(ctx, "postqueue", "-j")
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(q) == "" {
-				line("The mail server accepted a test mail to " + m.Test)
-				return nil
-			}
-			var e struct {
-				Recipients []struct {
-					Reason string `json:"delay_reason"`
-				}
-			}
-			if json.Unmarshal([]byte(strings.SplitN(q, "\n", 2)[0]), &e) == nil && len(e.Recipients) > 0 && e.Recipients[0].Reason != "" {
-				_, _ = run(ctx, "postsuper", "-d", "ALL")
-				return errors.New("the test mail didn't go out: " + e.Recipients[0].Reason)
-			}
-		}
-		return errors.New("the test mail is still waiting after 20 seconds")
-	})
 }
 
 // --- the agent itself
