@@ -267,8 +267,11 @@ func TestDOClientNeverDeletes(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
 	defer s.Close()
 	for _, m := range []string{"DELETE", "PUT", "PATCH"} {
-		if err := (doClient{s.URL, "t"}).do(t.Context(), m, "/v2/apps/1", nil, nil); err == nil || hit {
-			t.Errorf("%s was sent", m)
+		for _, path := range []string{"/v2/apps/1", "/v2/databases/9cc10173-e9ea-4176-9dbc-a4cee4c4ff30", "/v2/databases/9cc10173-e9ea-4176-9dbc-a4cee4c4ff30/dbs/a",
+			"/v2/droplets", "/v2/droplets?tag_name=iwos", "/v2/droplets/7/../../apps/1", "/v2/droplets/7/destroy_with_associated_resources/dangerous", "/v2/snapshots/1"} {
+			if err := (doClient{s.URL, "t"}).do(t.Context(), m, path, nil, nil); err == nil || hit {
+				t.Errorf("%s %s was sent", m, path)
+			}
 		}
 	}
 }

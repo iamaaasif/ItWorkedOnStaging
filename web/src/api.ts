@@ -11,11 +11,13 @@ export interface Metrics {
 export interface Droplet { id: number; name: string; status: string; memory: number; vcpus: number; region: { slug: string }; size: { price_monthly: number }; networks: { v4: { ip_address: string; type: string }[] | null } }
 export interface Server {
   id: string; name: string; protected: boolean; online: boolean; enrolled: boolean; ip: string; seen: number; apps: number
-  hello: { version: string; hostname: string; os: string; arch: string; cpus: number; memTotal: number }
-  metrics: Metrics | null; droplet: Droplet | null
+  hello: { version: string; hostname: string; os: string; arch: string; cpus: number; memTotal: number; mode?: string; supported?: boolean }
+  metrics: Metrics | null; droplet: Droplet | null; dropletId: number; destroyed: number; outdated: boolean
 }
 export interface Service { name: string; desc: string; active: string; sub: string; memory: number; since: string }
+export type Kind = 'node' | 'wordpress' | 'php' | 'static'
 export interface Spec {
+  kind?: Kind; php?: string; public?: string; cron?: { when: string; command: string }[]
   name: string; node: string; repo: string; branch: string; install: string; build: string; start: string
   port: number; healthPath: string; healthSecs: number; memoryMB: number
 }
@@ -36,6 +38,53 @@ export interface DOApp {
   active_deployment: Deployment | null; in_progress_deployment: Deployment | null; pinned_deployment: Deployment | null
 }
 export interface DODatabase { id: string; name: string; engine: string; version: string; status: string; region: string; size: string; num_nodes: number }
+export interface Domain {
+  id: number; host: string; serverId: string; server: string; kind: 'app' | 'port' | 'redirect'; appId: number; app: string; port: number
+  redirect: string; keepPath: boolean; proxied: boolean; authUser: string; noIndex: boolean; dns: 'auto' | 'manual'
+  status: 'pending' | 'active' | 'conflict' | 'failed'; error: string; until: number; certError: string
+}
+export interface Zone { id: string; name: string; status: string; name_servers: string[] | null }
+export interface Zones { connected: boolean; zones: Zone[] | null }
+export interface Store { id: number; name: string; kind: string; url: string; keySaved: boolean; used: number }
+export interface Keep { last: number; daily: number; weekly: number; monthly: number }
+export type Every = 'hourly' | '6h' | 'daily' | 'weekly'
+export interface Plan {
+  id: number; kind: 'app' | 'mail' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
+  keep: Keep; paused: boolean; next: number; last: number; lastOk: number; error: string
+}
+export interface Point {
+  id: number; storeId: number; store: string; kind: 'app' | 'mail' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number
+  detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[] }
+}
+export interface Backups { stores: Store[]; plans: Plan[]; points: Point[] }
+export interface AppDatabase { id: number; appId: number; app: string; cluster: string; clusterName: string; engine: string; host: string; port: number; name: string; user: string }
+export interface MailServer {
+  serverId: string; server: string; host: string; status: string; error: string
+  relay: { host: string; port: number; user: string; from: string; spf: string }
+  domains: { domain: string }[]; boxes: { address: string; quotaMB: number }[]; aliases: { from: string; to: string[] }[]
+}
+export interface MailStatus {
+  services: Service[] | null; queue: { id: string; at: number; bytes: number; from: string; to: string; reason: string }[] | null
+  usage: Record<string, number> | null; port25: boolean; trashed: string[] | null
+}
+export interface MailCheck { what: string; state: 'ok' | 'missing' | 'wrong' | 'unknown'; text: string; type?: string; name?: string; want?: string }
+export interface Stack { nginx: boolean; php: string[] | null; mariadb: boolean; redis: boolean }
+export interface OpenPort { port: number; program: string }
+export interface Security {
+  firewall: boolean; sshFrom: string[] | null; web: 'all' | 'cloudflare' | 'none'; also: number[] | null; sshKeysOnly: boolean; autoUpdates: boolean; rebootAt: string
+  swapMB: number; timezone: string; hostname: string; sshPort: number; hasKeys: boolean; rules: string[] | null; listening: OpenPort[] | null
+}
+export interface Guard {
+  on: boolean; jails: string[] | null; maxRetry: number; findMins: number; banMins: number; ignore: string[] | null
+  state: { name: string; failed: number; total: number; banned: string[] | null; external: boolean }[] | null
+}
+export interface Survey {
+  at: string; panel: string; web: string[] | null; firewall: string; notes: string[] | null; ports: OpenPort[] | null
+  sites: { host: string; aliases: string[] | null; server: string; root: string; proxy: string; php: string; wordpress: string; certUntil: number; config: string }[] | null
+  apps: { name: string; runner: string; dir: string; start: string; user: string; ports: number[] | null; state: string; memory: number; repo: string; branch: string }[] | null
+  databases: { engine: string; name: string; bytes: number }[] | null
+  mail: { software: string[] | null; domains: string[] | null; boxes: number } | null
+}
 export interface DO { connected: boolean; at: number; error: string; droplets: Droplet[] | null; apps: DOApp[] | null; databases: DODatabase[] | null }
 
 // --- requests
@@ -84,7 +133,7 @@ export function connectLive(onState: (up: boolean) => void) {
     onState(false)
     if (es.readyState === EventSource.CLOSED) get('/overview').catch(() => {}) // notices an ended session
   }
-  for (const t of ['metrics', 'server', 'job', 'audit', 'do'])
+  for (const t of ['metrics', 'server', 'job', 'audit', 'do', 'domain', 'backup'])
     es.addEventListener(t, (e) => listeners.forEach((l) => l(t, JSON.parse((e as MessageEvent).data))))
   return () => es.close()
 }

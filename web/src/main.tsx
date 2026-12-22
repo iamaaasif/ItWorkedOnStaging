@@ -4,7 +4,10 @@ import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'r
 import { createRoot } from 'react-dom/client'
 import { connectLive, get, go, post, useData, useLive, usePath, type App as AppT, type DO, type Product, type Server, type User } from './api'
 import { AppPage, Apps, NewApp } from './pages/Apps'
+import { BackupsPage } from './pages/Backups'
+import { DomainsPage } from './pages/Domains'
 import { Login, Setup } from './pages/Gate'
+import { MailPage } from './pages/Mail'
 import { ActivityPage, Settings } from './pages/Misc'
 import Overview, { productTone } from './pages/Overview'
 import { Platform, PlatformApp } from './pages/Platform'
@@ -13,7 +16,7 @@ import { NewServer, ServerPage, Servers } from './pages/Servers'
 import './style.css'
 import { Icon, Link, Loading, ShellProvider, useShell } from './ui'
 
-const NAV = [['/', 'Overview', 'overview'], ['/products', 'Products', 'products'], ['/servers', 'Servers', 'servers'], ['/apps', 'Apps', 'apps'], ['/platform', 'DigitalOcean', 'cloud'], ['/activity', 'Activity', 'activity'], ['/settings', 'Settings', 'settings']]
+const NAV = [['/', 'Overview', 'overview'], ['/products', 'Products', 'products'], ['/servers', 'Servers', 'servers'], ['/apps', 'Apps', 'apps'], ['/domains', 'Domains', 'globe'], ['/backups', 'Backups', 'archive'], ['/mail', 'Mail', 'mail'], ['/platform', 'DigitalOcean', 'cloud'], ['/activity', 'Activity', 'activity'], ['/settings', 'Settings', 'settings']]
 
 interface State { setup: boolean; user: User | null; version?: string }
 
@@ -38,8 +41,11 @@ function page(path: string) {
   switch (a) {
     case '': return <Overview />
     case 'products': return !b ? <Products /> : b === 'new' ? <NewProduct /> : <ProductPage key={b} id={+b} />
-    case 'servers': return !b ? <Servers /> : b === 'new' ? <NewServer /> : <ServerPage key={b} id={b} />
+    case 'servers': return !b ? <Servers /> : b === 'new' ? <NewServer /> : <ServerPage key={b} id={b} tab={c ?? ''} />
     case 'apps': return !b ? <Apps /> : b === 'new' ? <NewApp /> : <AppPage key={b} id={+b} tab={c ?? ''} />
+    case 'domains': return <DomainsPage />
+    case 'backups': return <BackupsPage />
+    case 'mail': return <MailPage />
     case 'platform': return b ? <PlatformApp key={b} id={b} /> : <Platform />
     case 'activity': return <ActivityPage />
     case 'settings': return <Settings />
@@ -102,13 +108,13 @@ function Palette({ onClose }: { onClose: () => void }) {
     const to = (href: string) => () => go(href)
     const l: { label: string; kind: string; run: () => void }[] = NAV.map(([h, n]) => ({ label: n, kind: 'Go to', run: to(h) }))
     d?.apps.filter((a) => !a.deleted).forEach((a) => {
-      l.push({ label: a.name, kind: 'App', run: to(`/apps/${a.id}`) }, { label: `${a.name} logs`, kind: 'App', run: to(`/apps/${a.id}/logs`) }, { label: `${a.name} env vars`, kind: 'App', run: to(`/apps/${a.id}/env`) }, { label: `${a.name} files`, kind: 'App', run: to(`/apps/${a.id}/files`) },
-        { label: `Deploy ${a.name} (${a.environment})`, kind: 'Action', run: () => attempt(async () => watch((await post<{ id: number }>(`/apps/${a.id}/deploy`)).id)) })
+      l.push({ label: a.name, kind: 'App', run: to(`/apps/${a.id}`) }, { label: `${a.name} logs`, kind: 'App', run: to(`/apps/${a.id}/logs`) }, { label: `${a.name} env vars`, kind: 'App', run: to(`/apps/${a.id}/env`) }, { label: `${a.name} files`, kind: 'App', run: to(`/apps/${a.id}/files`) }, { label: `${a.name} domains`, kind: 'App', run: to(`/apps/${a.id}/domains`) }, { label: `${a.name} backups`, kind: 'App', run: to(`/apps/${a.id}/backups`) })
+      if ((a.spec.kind ?? 'node') === 'node' || a.spec.repo) l.push({ label: `Deploy ${a.name} (${a.environment})`, kind: 'Action', run: () => attempt(async () => watch((await post<{ id: number }>(`/apps/${a.id}/deploy`)).id)) })
     })
-    d?.servers.forEach((s) => l.push({ label: s.name, kind: 'Server', run: to(`/servers/${s.id}`) }))
+    d?.servers.forEach((s) => l.push({ label: s.name, kind: 'Server', run: to(`/servers/${s.id}`) }, { label: `${s.name} firewall and setup`, kind: 'Server', run: to(`/servers/${s.id}/setup`) }, { label: `${s.name} blocked addresses`, kind: 'Server', run: to(`/servers/${s.id}/protection`) }))
     d?.products.forEach((p) => l.push({ label: p.name, kind: 'Product', run: to(`/products/${p.id}`) }))
     d?.do.apps?.forEach((a) => l.push({ label: a.spec.name, kind: 'App Platform', run: to(`/platform/${a.id}`) }))
-    l.push({ label: 'Attach a server', kind: 'Action', run: to('/servers/new') }, { label: 'New Node app', kind: 'Action', run: to('/apps/new') }, { label: 'New product', kind: 'Action', run: to('/products/new') })
+    l.push({ label: 'Attach a server', kind: 'Action', run: to('/servers/new') }, { label: 'New app', kind: 'Action', run: to('/apps/new') }, { label: 'New product', kind: 'Action', run: to('/products/new') })
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
     return l.filter((i) => words.every((w) => `${i.label} ${i.kind}`.toLowerCase().includes(w))).slice(0, 40)
   }, [d, q])

@@ -3,6 +3,7 @@ import { ago, api, bytes, get, pct, post, span, useData, useLive, type App, type
 import { Copy, Err, Field, Icon, Link, Loading, Panel, Tone, useAction, useShell } from '../ui'
 import { AppTable } from './Apps'
 import { ServerTable, serverTone } from './Overview'
+import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
 
 export function Servers() {
   const { data, error, reload, setData } = useData<Server[]>('/servers', ['server'])
@@ -26,7 +27,7 @@ export function NewServer() {
       {!made ? (
         <section className="pn pad" style={{ maxWidth: 560 }}>
           <form className="col" onSubmit={(e) => { e.preventDefault(); act.run(async () => setMade(await post('/servers', { name }))) }}>
-            <Field label="Name" hint="Any Ubuntu 22.04 or 24.04 server you have root on."><input className="inp" value={name} onChange={(e) => setName(e.target.value)} placeholder="web-1" autoFocus required maxLength={60} /></Field>
+            <Field label="Name" hint="Ubuntu 22.04 or 24.04 with root. A server that already runs something is only watched until you allow changes; other Linux systems can only be watched."><input className="inp" value={name} onChange={(e) => setName(e.target.value)} placeholder="web-1" autoFocus required maxLength={60} /></Field>
             <Err text={act.error} />
             <div><button className="btn pri" disabled={act.busy}>Get the install command</button></div>
           </form>
@@ -42,7 +43,7 @@ function Install({ id, command }: { id: string; command: string }) {
     <section className="pn pad col" style={{ maxWidth: 860 }}>
       <p>Run this on the server. It works once, for the next 30 minutes.</p>
       <Copy text={command} />
-      <p className="mu sm">It installs a small agent that dials out to this panel, so no port has to be opened on the server.</p>
+      <p className="mu sm">It installs a small agent that dials out to this panel, so no port has to be opened on the server. If anything already runs there, the agent starts watch-only and changes nothing.</p>
       {data?.server.online ? <div className="row"><Tone level="ok"><b>{data.server.hello.hostname} is connected</b></Tone><Link className="btn pri" href={`/servers/${id}`}>Open server</Link></div> : <Tone level="run">Waiting for the server…</Tone>}
     </section>
   )
@@ -58,7 +59,7 @@ function Spark({ list, max }: { list: number[]; max: number }) {
   )
 }
 
-export function ServerPage({ id }: { id: string }) {
+export function ServerPage({ id, tab }: { id: string; tab: string }) {
   const { attempt, destroy } = useShell()
   const { data, error, reload, setData } = useData<{ server: Server; apps: App[]; history: Metrics[] }>(`/servers/${id}`, ['server', 'job'])
   const [command, setCommand] = useState('')
@@ -73,6 +74,8 @@ export function ServerPage({ id }: { id: string }) {
   })
   if (!data) return <Loading error={error} retry={reload} />
   const s = data.server, m = s.online ? s.metrics : null, h = data.history
+  const watching = s.hello.mode === 'watch'
+  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here']] : []), ...(s.droplet ? [['snapshots', 'Snapshots']] : [])]
   const stat = (label: string, value: string, list: number[], max: number) => (
     <div className="pn stat">{label}<b style={{ fontSize: 20 }}>{value}</b><Spark list={list} max={max} /></div>
   )
@@ -81,13 +84,21 @@ export function ServerPage({ id }: { id: string }) {
       <div className="row between">
         <div className="col tight">
           <Link href="/servers" className="sm">← Servers</Link>
-          <div className="row"><h1>{s.name}</h1><span className="chip"><span className={`dot ${serverTone(s)}`} />{!s.enrolled ? 'Not attached' : s.online ? 'Online' : 'Offline'}</span>{s.protected && <span className="chip"><Icon name="shield" size={12} />Protected</span>}</div>
+          <div className="row"><h1>{s.name}</h1><span className="chip"><span className={`dot ${serverTone(s)}`} />{!s.enrolled ? 'Not attached' : s.online ? 'Online' : 'Offline'}</span>{watching && <span className="chip wa">Watch-only</span>}{s.protected && <span className="chip"><Icon name="shield" size={12} />Protected</span>}</div>
           {s.enrolled && <div className="mono mu wrap">{s.ip} · {s.hello.os} · {bytes(s.hello.memTotal)} · {s.hello.cpus} vCPU · agent {s.hello.version}{m && ` · up ${span(m.uptime)}`}</div>}
         </div>
-        <div className="row"><Link className="btn pri" href={`/apps/new?server=${s.id}`}><Icon name="plus" size={14} />Node app</Link></div>
+        {!watching && !s.destroyed && <div className="row"><Link className="btn pri" href={`/apps/new?server=${s.id}`}><Icon name="plus" size={14} />App</Link></div>}
       </div>
-      {!s.online && s.enrolled && <div className="note wa">The panel can't reach this server; it was last seen {ago(s.seen)}. Its apps keep running. The agent reconnects by itself. If it doesn't, check it there with <span className="mono">systemctl status iwos-agent</span>.</div>}
-      {!s.online && (command ? <Install id={s.id} command={command} /> : <div><button className="btn" onClick={() => attempt(async () => setCommand((await post<{ command: string }>(`/servers/${id}/token`)).command))}>Get a new install command</button></div>)}
+      {s.destroyed > 0 && <div className="note wa">This droplet was destroyed {ago(s.destroyed)}. Its apps can be brought back on another server from <Link href="/backups">Backups</Link>.</div>}
+      {watching && <div className="note row between"><span className="grow">{s.hello.supported === false ? `The panel only watches this server: it can manage Ubuntu 22.04 and 24.04, and this is ${s.hello.os}.` : 'The panel only looks at this server and changes nothing on it. Its agent refuses anything else until you allow it.'}</span>{s.hello.supported !== false && <button className="btn sm" onClick={() => destroy('server.manage', id, reload)}>Allow changes…</button>}</div>}
+      {!s.destroyed && !s.online && s.enrolled && <div className="note wa">The panel can't reach this server; it was last seen {ago(s.seen)}. Its apps keep running. The agent reconnects by itself. If it doesn't, check it there with <span className="mono">systemctl status iwos-agent</span>.</div>}
+      {!s.online && !s.destroyed && (command ? <Install id={s.id} command={command} /> : <div><button className="btn" onClick={() => attempt(async () => setCommand((await post<{ command: string }>(`/servers/${id}/token`)).command))}>Get a new install command</button></div>)}
+      {tabs.length > 1 && <nav className="tabs" aria-label="Server sections">{tabs.map(([k, l]) => <Link key={k} href={`/servers/${id}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>}
+      {s.online && tab === 'setup' && <SetupTab s={s} watching={watching} />}
+      {s.online && tab === 'protection' && <GuardTab s={s} watching={watching} />}
+      {s.online && tab === 'existing' && <SurveyTab s={s} />}
+      {s.droplet && tab === 'snapshots' && <SnapshotTab s={s} />}
+      {(tab === '' || !tabs.some(([k]) => k === tab)) && <>
       {m && (
         <div className="cards">
           {stat('CPU', `${Math.round(m.cpu)}%`, h.map((x) => x.cpu), 100)}
@@ -99,7 +110,7 @@ export function ServerPage({ id }: { id: string }) {
       <Panel title="Apps on this server" side={<span className="mu sm">Each one runs as its own system user</span>}>
         {data.apps.some((a) => !a.deleted) ? <AppTable apps={data.apps.filter((a) => !a.deleted)} /> : <div className="empty">No apps here yet.</div>}
       </Panel>
-      {s.online && <Services id={id} />}
+      {s.online && <Services id={id} watching={watching} />}
       <Panel title="Danger zone">
         <div className="pad row between">
           <span className="grow mu" style={{ minWidth: 220 }}>{s.protected ? `${s.name} is protected, so it can't be detached until the protection is removed.` : 'Detaching removes the server from the panel. The droplet and everything on it keep running.'}</span>
@@ -107,12 +118,15 @@ export function ServerPage({ id }: { id: string }) {
             ? <button className="btn" onClick={() => destroy('server.unprotect', id, reload)}>Remove protection…</button>
             : <><button className="btn" onClick={() => attempt(() => api('POST', `/servers/${id}/protect`, {}), 'Protected.').then(reload)}>Protect</button><button className="btn dan" onClick={() => destroy('server.remove', id, () => { location.href = '/servers' })}>Detach server…</button></>}
         </div>
+        {!watching && s.online && !data.apps.length && <div className="pad row between" style={{ borderTop: '1px solid var(--bd)' }}><span className="grow mu">Watch-only makes the agent refuse every change.</span><button className="btn" onClick={() => attempt(() => post(`/servers/${id}/watch`), 'The panel only watches now.').then(reload)}>Make watch-only</button></div>}
+        {s.droplet && !s.protected && <div className="pad row between" style={{ borderTop: '1px solid var(--bd)' }}><span className="grow mu">Destroying the droplet deletes it in DigitalOcean, after backing up every app and taking a snapshot.</span><button className="btn dan" onClick={() => destroy('droplet.destroy', id, reload)}>Destroy droplet…</button></div>}
       </Panel>
+      </>}
     </>
   )
 }
 
-function Services({ id }: { id: string }) {
+function Services({ id, watching }: { id: string; watching: boolean }) {
   const { attempt } = useShell()
   const [list, setList] = useState<Service[] | null>(null)
   const [error, setError] = useState('')
@@ -133,7 +147,7 @@ function Services({ id }: { id: string }) {
               <td><b>{s.name.replace('.service', '')}</b><div className="mu sm">{s.desc}</div></td>
               <td><Tone level={s.active === 'active' ? 'ok' : s.active === 'failed' ? 'er' : s.active === 'activating' ? 'wa' : ''}>{s.active} ({s.sub})</Tone></td>
               <td className="mono">{s.memory ? bytes(s.memory) : ''}</td>
-              <td className="end">{!s.name.startsWith('iwos-') && <button className="btn sm" disabled={!!busy} onClick={() => act(s.name, s.name.startsWith('nginx') ? 'reload' : 'restart')}>{busy === s.name ? 'Working…' : s.name.startsWith('nginx') ? 'Reload' : 'Restart'}</button>}</td>
+              <td className="end">{!watching && !s.name.startsWith('iwos-') && <button className="btn sm" disabled={!!busy} onClick={() => act(s.name, s.name.startsWith('nginx') ? 'reload' : 'restart')}>{busy === s.name ? 'Working…' : s.name.startsWith('nginx') ? 'Reload' : 'Restart'}</button>}</td>
             </tr>
           ))}
         </tbody></table></div>

@@ -49,7 +49,7 @@ export function ProductPage({ id }: { id: number }) {
     <>
       <div className="row between">
         <div className="col tight"><Link href="/products" className="sm">← Products</Link><h1>{p.name}</h1>{p.about && <span className="mu">{p.about}</span>}</div>
-        <div className="row"><button className="btn" onClick={() => setEdit(!edit)}>Edit</button><Link className="btn pri" href={`/apps/new?product=${id}&env=${env}`}><Icon name="plus" size={14} />Node app</Link></div>
+        <div className="row"><button className="btn" onClick={() => setEdit(!edit)}>Edit</button><Link className="btn pri" href={`/apps/new?product=${id}&env=${env}`}><Icon name="plus" size={14} />App</Link></div>
       </div>
       {edit && <section className="pn pad" style={{ maxWidth: 560 }}><Form start={{ name: p.name, about: p.about }} label="Save" save={async (f) => { await api('PUT', `/products/${id}`, f); setEdit(false); toast('Saved.'); reload() }} /></section>}
       <div className="row" role="group" aria-label="Environment">

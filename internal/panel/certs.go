@@ -174,7 +174,15 @@ func (p *Panel) orderCert(ctx context.Context, host string, line func(string)) (
 	}
 	der, _, err := c.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
 	if err != nil {
-		return out, err
+		// The library gets lost when the answer doesn't repeat the order's
+		// address, which it doesn't have to. Look at the order itself.
+		o, e := c.WaitOrder(ctx, order.URI)
+		if e != nil || o.CertURL == "" {
+			return out, err
+		}
+		if der, err = c.FetchCert(ctx, o.CertURL, true); err != nil {
+			return out, err
+		}
 	}
 	leaf, err := x509.ParseCertificate(der[0])
 	if err != nil {

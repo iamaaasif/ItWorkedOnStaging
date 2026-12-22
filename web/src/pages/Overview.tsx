@@ -44,7 +44,7 @@ export function productTone(p: Product): ['ok' | 'wa' | 'er' | '', string] {
   const failed = p.apps.find((a) => a.last?.status === 'failed')
   if (failed) return ['er', 'Deploy failed']
   if (p.apps.some((a) => a.envPending)) return ['wa', 'Changes waiting']
-  if (!p.apps.some((a) => a.live)) return ['', 'Not deployed']
+  if (!p.apps.some((a) => a.live || !a.spec.repo && a.spec.kind && a.spec.kind !== 'node' && a.deployKey)) return ['', 'Not deployed']
   return ['ok', 'Healthy']
 }
 

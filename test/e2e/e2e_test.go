@@ -205,15 +205,10 @@ func docker(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestEverything(t *testing.T) {
+// launch starts the panel, creates its owner and signs in.
+func launch(t *testing.T, host, server string, extra ...string) (e *env, start, stop func()) {
+	t.Helper()
 	root, _ := filepath.Abs("../..")
-	docker(t, "build", "-q", "-t", "iwos-e2e", ".")
-	_ = exec.Command("docker", "rm", "-f", box).Run()
-	docker(t, "run", "-d", "--name", box, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/tmp", "iwos-e2e")
-	keep := os.Getenv("IWOS_KEEP") != "" // hold everything up to look around, see the end
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", box).Run() })
-	host := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}", box)
-
 	data := os.Getenv("IWOS_KEEP")
 	if data == "" {
 		data = t.TempDir()
@@ -222,29 +217,7 @@ func TestEverything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	do := fakeDO(t)
-	var panel *exec.Cmd
-	start := func() {
-		panel = exec.Command(root + "/bin/iwos-panel")
-		panel.Env = append(os.Environ(), "IWOS_DATA="+data, "IWOS_LISTEN=127.0.0.1:18080", "IWOS_AGENT_LISTEN=:18443", "IWOS_AGENT_HOST="+host,
-			"IWOS_AGENT_DIR="+root+"/bin", "IWOS_DO_API="+do)
-		panel.Stderr = logFile
-		if err := panel.Start(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stop := func() { _ = panel.Process.Signal(os.Interrupt); _ = panel.Wait() }
-	start()
-	t.Cleanup(func() { stop() })
-	t.Cleanup(func() {
-		if t.Failed() {
-			b, _ := os.ReadFile(logFile.Name())
-			t.Logf("panel log:\n%s", b)
-			out, _ := exec.Command("docker", "exec", box, "journalctl", "--no-pager", "-n", "60", "-u", "iwos-agent").CombinedOutput()
-			t.Logf("agent log:\n%s", out)
-		}
-	})
-	e := &env{T: t, data: data, base: "http://127.0.0.1:18080"}
+	e = &env{T: t, data: data, base: "http://127.0.0.1:18080"}
 	up := func() bool {
 		r, err := http.Get(e.base + "/healthz")
 		if err != nil {
@@ -253,7 +226,29 @@ func TestEverything(t *testing.T) {
 		r.Body.Close()
 		return r.StatusCode == 200
 	}
-	eventually(t, "panel", up)
+	var panel *exec.Cmd
+	start = func() {
+		panel = exec.Command(root + "/bin/iwos-panel")
+		panel.Env = append(os.Environ(), "IWOS_DATA="+data, "IWOS_LISTEN=127.0.0.1:18080", "IWOS_AGENT_LISTEN=:18443", "IWOS_AGENT_HOST="+host,
+			"IWOS_AGENT_DIR="+root+"/bin", "IWOS_TEST=1")
+		panel.Env = append(panel.Env, extra...)
+		panel.Stderr = logFile
+		if err := panel.Start(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "panel", up)
+	}
+	stop = func() { _ = panel.Process.Signal(os.Interrupt); _ = panel.Wait() }
+	t.Cleanup(func() {
+		if t.Failed() {
+			b, _ := os.ReadFile(logFile.Name())
+			t.Logf("panel log:\n%s", b)
+			out, _ := exec.Command("docker", "exec", server, "journalctl", "--no-pager", "-n", "60", "-u", "iwos-agent").CombinedOutput()
+			t.Logf("agent log:\n%s", out)
+		}
+	})
+	start()
+	t.Cleanup(func() { stop() })
 
 	// --- first run and sign-in
 	b, _ := os.ReadFile(logFile.Name())
@@ -268,13 +263,25 @@ func TestEverything(t *testing.T) {
 	who["code"] = e.code()
 	e.ok("POST", "/api/setup", who)
 	e.refused("POST", "/api/setup", who, "already set up")
-	if keep {
+	if os.Getenv("IWOS_KEEP") != "" {
 		_ = os.WriteFile(filepath.Join(data, "totp"), []byte(sec), 0o600)
 	}
 	saved := e.cookie
 	e.cookie = ""
 	e.refused("GET", "/api/servers", nil, "Sign in")
 	e.cookie = saved
+	return e, start, stop
+}
+
+func TestEverything(t *testing.T) {
+	docker(t, "build", "-q", "-t", "iwos-e2e", ".")
+	_ = exec.Command("docker", "rm", "-f", box).Run()
+	docker(t, "run", "-d", "--name", box, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/tmp", "iwos-e2e")
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", box).Run() })
+	host := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}", box)
+
+	e, start, stop := launch(t, host, box, "IWOS_DO_API="+fakeDO(t))
+	data := e.data
 
 	// --- attach the server with the real install command
 	add := e.ok("POST", "/api/servers", map[string]string{"name": "box-1"})
@@ -323,9 +330,7 @@ func TestEverything(t *testing.T) {
 	bad := map[string]any{"name": "demo", "productId": pid, "serverId": sid, "environment": "production", "spec": map[string]any{"node": "22", "repo": "--upload-pack=touch /tmp/x", "branch": "main", "start": "x", "healthSecs": 5, "memoryMB": 256}}
 	e.refused("POST", "/api/apps", bad, "epository")
 	made := e.ok("POST", "/api/apps", app)
-	if made["warning"] != "" {
-		t.Fatal(made["warning"])
-	}
+	e.mustJob(made["job"])
 	appURL := fmt.Sprintf("/api/apps/%v", made["id"])
 	appID := fmt.Sprint(made["id"])
 
@@ -489,7 +494,6 @@ func TestEverything(t *testing.T) {
 	stop()
 	e.live()
 	start()
-	eventually(t, "panel again", up)
 	eventually(t, "agent again", func() bool { return server()["online"] == true })
 
 	// --- the server reboots: the app starts by itself
@@ -509,7 +513,7 @@ func TestEverything(t *testing.T) {
 	e.ok("POST", "/api/do/apps/a-1/rollback", map[string]string{"deployment": "d-1"})
 	e.refused("POST", "/api/do/apps/a-1/rollback", map[string]string{"deployment": "d-0"}, "too old")
 
-	if keep { // until someone creates a file named stop in the data folder
+	if os.Getenv("IWOS_KEEP") != "" { // hold everything up to look around, until someone creates a file named stop in the data folder
 		t.Logf("panel is up at %s, data in %s", e.base, data)
 		for !exists(filepath.Join(data, "stop")) {
 			time.Sleep(time.Second)

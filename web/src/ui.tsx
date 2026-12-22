@@ -13,6 +13,9 @@ const paths: Record<string, string> = {
   plus: 'M12 5v14M5 12h14', close: 'M6 6l12 12M18 6L6 18', play: 'M7 5l12 7-12 7V5z', menu: 'M4 7h16M4 12h16M4 17h16',
   moon: 'M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z', warn: 'M12 3l10 18H2L12 3zM12 10v5M12 18h.01', check: 'M5 12.5l4.5 4.500L19 7.5',
   shield: 'M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6l8-3z', lock: 'M6.5 10h11a1.5 1.5 0 0 1 1.5 1.500v7a1.5 1.5 0 0 1-1.5 1.500h-11A1.5 1.5 0 0 1 5 18.500v-7A1.5 1.5 0 0 1 6.5 10zM8 10V7a4 4 0 0 1 8 0v3',
+  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18',
+  archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+  mail: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3.5 6.5L12 13l8.5-6.5',
   folder: 'M3 6.500A1.5 1.5 0 0 1 4.5 5H9l2 2.500h8.500A1.5 1.5 0 0 1 21 9v9.500a1.5 1.5 0 0 1-1.5 1.500h-15A1.5 1.5 0 0 1 3 18.500z',
   file: 'M6 3h8l4 4v14H6zM14 3v4h4',
 }
@@ -66,6 +69,12 @@ export function Loading({ error, retry }: { error: string; retry?: () => void })
 export function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
   return <label>{label}{children}{hint && <small>{hint}</small>}</label>
 }
+
+export const Check = ({ on, set, children, disabled }: { on: boolean; set: (v: boolean) => void; children: ReactNode; disabled?: boolean }) =>
+  <label className="check"><input type="checkbox" checked={on} disabled={disabled} onChange={(e) => set(e.target.checked)} /><span>{children}</span></label>
+
+export const Code2FA = ({ value, set }: { value: string; set: (v: string) => void }) =>
+  <Field label="2FA code"><input className="inp mono" style={{ maxWidth: 160 }} value={value} onChange={(e) => set(e.target.value)} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" required /></Field>
 
 export function Modal({ title, onClose, wide, children }: { title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)

@@ -261,6 +261,9 @@ func (a *Agent) ban(ctx context.Context, b wire.GuardBan) error {
 		return err
 	}
 	_, names, _ := strings.Cut(out, "Jail list:")
+	if l := jailNames[b.Jail]; l != nil {
+		b.Jail = l[0]
+	}
 	known := false
 	for n := range strings.SplitSeq(strings.TrimSpace(names), ",") {
 		known = known || strings.TrimSpace(n) == b.Jail

@@ -151,6 +151,16 @@ func mailPackages(ctx context.Context, server bool, line func(string)) error {
 	if err := pipe(ctx, strings.NewReader("postfix postfix/main_mailer_type select No configuration\n"), io.Discard, nil, "debconf-set-selections"); err != nil {
 		return err
 	}
+	// The packages start Dovecot with their sample config, which fails to install
+	// at all on servers without IPv6.
+	if server && !exists("/usr/sbin/dovecot") && !exists("/proc/net/if_inet6") {
+		if err := os.MkdirAll("/etc/dovecot", 0o755); err != nil {
+			return err
+		}
+		if err := writeAtomic("/etc/dovecot/local.conf", []byte("listen = *\n"), 0o644, 0, 0); err != nil {
+			return err
+		}
+	}
 	return aptInstall(ctx, line, pkgs...)
 }
 

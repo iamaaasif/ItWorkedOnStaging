@@ -57,6 +57,7 @@ func init() {
 		"domain.takeover":  {previewTakeover, runTakeover},
 		"droplet.destroy":  {previewDropletDestroy, runDropletDestroy},
 		"droplet.restore":  {previewSnapshotRestore, runSnapshotRestore},
+		"mail.restore":     {previewBoxRestore, runBoxRestore},
 		"mail.alias":       {previewAliasDelete, runAliasDelete},
 		"mail.box":         {previewBoxDelete, runBoxDelete},
 		"mail.domain":      {previewMailDomainDelete, runMailDomainDelete},

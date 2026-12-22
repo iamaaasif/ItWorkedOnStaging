@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
-import { ago, get, post, useData, type Deployment, type DO, type DOApp } from '../api'
-import { Link, Loading, Panel, Tone, useShell } from '../ui'
+import { ago, get, go, post, useData, type Deployment, type DO, type DOApp } from '../api'
+import { Check, Code2FA, Err, Field, Icon, Link, Loading, Modal, Panel, Tone, useAction, useShell } from '../ui'
 
 const word = (s: string) => { const w = s.toLowerCase().replaceAll('_', ' '); return w.charAt(0).toUpperCase() + w.slice(1) }
 const phaseTone = (p: string) => (p === 'ACTIVE' ? 'ok' : p === 'ERROR' ? 'er' : p === 'SUPERSEDED' || p === 'CANCELED' ? '' : 'run') as 'ok' | 'er' | '' | 'run'
 
 export function Platform() {
   const { data, error, reload } = useData<DO>('/do', ['do'])
+  const [making, setMaking] = useState(false)
   if (!data) return <Loading error={error} retry={reload} />
   if (!data.connected) return <><h1>DigitalOcean</h1><section className="pn empty"><span>Connect DigitalOcean to see App Platform apps, managed databases and droplets here.</span><Link className="btn pri" href="/settings">Connect</Link></section></>
   return (
@@ -26,13 +27,49 @@ export function Platform() {
             <tr key={d.id}><td><Tone level={d.status === 'online' ? 'ok' : 'wa'}><b>{d.name}</b></Tone><div className="mono mu">{d.size} · {d.num_nodes} {d.num_nodes === 1 ? 'node' : 'nodes'}</div></td><td>{d.engine} {d.version}</td><td>{d.region.toUpperCase()}</td></tr>
           ))}</tbody></table></div> : <div className="empty">No managed databases.</div>}
         </Panel>
-        <Panel title="Droplets">
+        <Panel title="Droplets" side={<button className="btn sm" onClick={() => setMaking(true)}><Icon name="plus" size={13} />Droplet</button>}>
           {data.droplets?.length ? <div className="scroll"><table><thead><tr><th>Droplet</th><th>Size</th><th>Monthly</th></tr></thead><tbody>{data.droplets.map((d) => (
             <tr key={d.id}><td><Tone level={d.status === 'active' ? 'ok' : 'wa'}><b>{d.name}</b></Tone><div className="mono mu">{d.networks.v4?.find((n) => n.type === 'public')?.ip_address} · {d.region.slug.toUpperCase()}</div></td><td>{d.memory / 1024} GB · {d.vcpus} vCPU</td><td>${d.size?.price_monthly}</td></tr>
           ))}</tbody></table></div> : <div className="empty">No droplets.</div>}
         </Panel>
       </div>
+      {making && <NewDroplet onClose={() => setMaking(false)} />}
     </>
+  )
+}
+
+interface Options {
+  sizes: { slug: string; memory: number; vcpus: number; disk: number; price_monthly: number; regions: string[]; available: boolean; description: string }[] | null
+  regions: { slug: string; name: string; available: boolean }[] | null; keys: { id: number; name: string }[] | null
+}
+
+function NewDroplet({ onClose }: { onClose: () => void }) {
+  const { data, error } = useData<Options>('/do/options')
+  const [f, set] = useState({ name: '', region: '', size: '', image: 'ubuntu-24-04-x64', backups: false, code: '' })
+  const [keys, setKeys] = useState<number[] | null>(null)
+  const act = useAction()
+  const picked = keys ?? data?.keys?.map((k) => k.id) ?? []
+  const sizes = data?.sizes?.filter((s) => s.available && s.regions.includes(f.region)) ?? []
+  const size = sizes.find((s) => s.slug === f.size)
+  return (
+    <Modal title="New droplet" onClose={onClose}>
+      {!data ? <Loading error={error} /> : <form className="col" onSubmit={(e) => { e.preventDefault(); act.run(async () => { const r = await post<{ id: string }>('/do/droplets', { ...f, keys: picked }); onClose(); go(`/servers/${r.id}`) }) }}>
+        <span className="mu">It attaches itself to the panel when it's up, which takes a few minutes.</span>
+        <div className="fields">
+          <Field label="Name"><input className="inp mono" required autoFocus value={f.name} onChange={(e) => set({ ...f, name: e.target.value })} placeholder="web-2" /></Field>
+          <Field label="Region"><select className="inp" required value={f.region} onChange={(e) => set({ ...f, region: e.target.value, size: '' })}><option value="">Pick one</option>{data.regions?.filter((r) => r.available).map((r) => <option key={r.slug} value={r.slug}>{r.name}</option>)}</select></Field>
+        </div>
+        <div className="fields">
+          <Field label="Size"><select className="inp" required disabled={!f.region} value={f.size} onChange={(e) => set({ ...f, size: e.target.value })}><option value="">Pick one</option>{sizes.map((s) => <option key={s.slug} value={s.slug}>{s.memory / 1024} GB, {s.vcpus} vCPU, {s.disk} GB disk, ${s.price_monthly} ({s.description})</option>)}</select></Field>
+          <Field label="System"><select className="inp" value={f.image} onChange={(e) => set({ ...f, image: e.target.value })}><option value="ubuntu-24-04-x64">Ubuntu 24.04</option><option value="ubuntu-22-04-x64">Ubuntu 22.04</option></select></Field>
+        </div>
+        <div className="col tight"><b className="sm">SSH keys that can log in</b>{data.keys?.length ? data.keys.map((k) => <Check key={k.id} on={picked.includes(k.id)} set={(on) => setKeys(on ? [...picked, k.id] : picked.filter((x) => x !== k.id))}>{k.name}</Check>) : <span className="mu sm">Add an SSH key in DigitalOcean first.</span>}</div>
+        <Check on={f.backups} set={(backups) => set({ ...f, backups })}>DigitalOcean's own weekly droplet backups, at extra cost</Check>
+        {size && <div className="note">This starts costing ${size.price_monthly} a month{f.backups && ', plus backups'}, charged by DigitalOcean.</div>}
+        <Code2FA value={f.code} set={(code) => set({ ...f, code })} />
+        <Err text={act.error} /><div><button className="btn pri" disabled={act.busy || !picked.length}>{size ? `Create for $${size.price_monthly} a month` : 'Create droplet'}</button></div>
+      </form>}
+    </Modal>
   )
 }
 

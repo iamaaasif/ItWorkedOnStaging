@@ -12,7 +12,7 @@ const join = (dir: string, name: string) => (dir === '.' ? name : `${dir}/${name
 
 export function Files({ app }: { app: App }) {
   const { attempt, toast, destroy } = useShell()
-  const [dir, setDir] = useState(app.live ? 'current' : 'shared')
+  const [dir, setDir] = useState(app.live ? 'current' : app.spec.repo || (app.spec.kind ?? 'node') === 'node' ? 'shared' : 'shared/public')
   const [list, setList] = useState<List | null>(null)
   const [error, setError] = useState('')
   const [file, setFile] = useState('')
@@ -48,7 +48,7 @@ export function Files({ app }: { app: App }) {
         <section className="pn" onDragOver={(e) => { if (list?.writable) e.preventDefault() }} onDrop={(e) => { if (list?.writable) { e.preventDefault(); upload(e.dataTransfer.files) } }}>
           <header>
             <h2 className="mono wrap"><button className="link" onClick={() => open('.')}>{app.name}</button>{parts.map((p, i) => <span key={i}> / <button className="link" onClick={() => open(parts.slice(0, i + 1).join('/'))}>{p}</button></span>)}</h2>
-            <div className="row"><button className="btn sm" onClick={() => setAsk('trash')}>Trash</button></div>
+            <div className="row"><a className="btn sm" href={`/api${base}/zip?path=${encodeURIComponent(dir)}`} download>Download folder</a><button className="btn sm" onClick={() => setAsk('trash')}>Trash</button></div>
           </header>
           {!list ? <Loading error={error} retry={reload} /> : <>
             {list.writable ? <div className="row pad" style={{ paddingBlock: 10, borderBottom: '1px solid var(--bd)' }}>
@@ -73,7 +73,7 @@ export function Files({ app }: { app: App }) {
             {list.writable && dir !== 'shared' && <div className="pad row" style={{ borderTop: '1px solid var(--bd)' }}><button className="btn sm dan" onClick={() => destroy('file.delete', `${app.id}:${dir}`, () => open(parts.slice(0, -1).join('/')))}>Delete this folder…</button></div>}
           </>}
         </section>
-        {file ? <Viewer key={file + round} app={app} path={file} onChanged={reload} onRename={() => setAsk('rename')} onDelete={() => destroy('file.delete', `${app.id}:${file}`, () => { setFile(''); reload() })} /> : <section className="pn empty">Pick a file to view it.</section>}
+        {file ? <Viewer key={file + round} app={app} path={file} onChanged={reload} onOpen={open} onRename={() => setAsk('rename')} onDelete={() => destroy('file.delete', `${app.id}:${file}`, () => { setFile(''); reload() })} /> : <section className="pn empty">Pick a file to view it.</section>}
       </div>
       {(ask === 'file' || ask === 'folder' || ask === 'rename') && <Name title={{ file: 'New file', folder: 'New folder', rename: 'Rename' }[ask]} start={ask === 'rename' ? file.split('/').at(-1)! : ''} onClose={() => setAsk('')} submit={async (n) => {
         const p = join(dir, n)
@@ -104,8 +104,8 @@ function Name({ title, start, onClose, submit }: { title: string; start: string;
   )
 }
 
-function Viewer({ app, path, onChanged, onRename, onDelete }: { app: App; path: string; onChanged: () => void; onRename: () => void; onDelete: () => void }) {
-  const { toast } = useShell()
+function Viewer({ app, path, onChanged, onOpen, onRename, onDelete }: { app: App; path: string; onChanged: () => void; onOpen: (dir: string) => void; onRename: () => void; onDelete: () => void }) {
+  const { toast, attempt } = useShell()
   const [c, setC] = useState<Chunk | null>(null)
   const [error, setError] = useState('')
   const [draft, setDraft] = useState<string | null>(null)
@@ -136,13 +136,14 @@ function Viewer({ app, path, onChanged, onRename, onDelete }: { app: App; path: 
           {draft === null ? <>
             {!c.masked && <a className="btn sm" href={`/api/apps/${app.id}/download?path=${q}`} download>Download</a>}
             {editable && <button className="btn sm" onClick={() => setDraft(text)}>Edit</button>}
+            {c.writable && /\.zip$/i.test(path) && <button className="btn sm" onClick={() => attempt(async () => { const r = await post<{ path: string }>(`/apps/${app.id}/unzip`, { path }); toast(`Unpacked into ${r.path}.`); onChanged(); onOpen(r.path) })}>Unpack</button>}
             {c.writable && <><button className="btn sm" onClick={onRename}>Rename</button><button className="btn sm dan" onClick={onDelete}>Delete…</button></>}
           </> : <><button className="btn sm" onClick={() => setDraft(null)}>Cancel</button><button className="btn sm pri" disabled={draft === text} onClick={() => setReview(true)}>Review changes</button></>}
         </div>
       </header>
       {c.masked && <p className="mu sm pad" style={{ paddingBlock: 10 }}>Values are hidden here. Env vars are managed in the Env vars tab.</p>}
       {!c.sum && !c.masked && <p className="mu sm pad" style={{ paddingBlock: 10 }}>Showing the last 512 KB of {bytes(c.size)}.</p>}
-      {binary ? <div className="empty">This isn't a text file. Download it to look inside.</div>
+      {/\.(png|jpe?g|gif|webp|ico)$/i.test(path) && c.size > 0 && c.size <= 8 << 20 ? <div className="pad" style={{ textAlign: 'center' }}><img src={`/api/apps/${app.id}/image?path=${q}`} alt={path} style={{ maxWidth: '100%', maxHeight: 520 }} /></div> : binary ? <div className="empty">This isn't a text file. Download it to look inside.</div>
         : draft !== null ? <textarea className="inp" aria-label={`Contents of ${path}`} style={{ border: 0, borderRadius: 0, height: 520, resize: 'vertical', whiteSpace: 'pre' }} spellCheck={false} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} />
         : <div className="code" tabIndex={0} aria-label={`Contents of ${path}`}><pre className="nums" aria-hidden="true">{c.offset ? '' : Array.from({ length: n }, (_, i) => i + 1).join('\n')}</pre><pre>{text}</pre></div>}
       <div className="line mu sm"><span>{bytes(c.size)} · mode {c.mode} · {c.writable ? 'editable' : 'read only'}</span></div>

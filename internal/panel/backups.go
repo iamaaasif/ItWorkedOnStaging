@@ -150,7 +150,7 @@ func (p *Panel) handleStoreAdd(w http.ResponseWriter, r *http.Request, s *sessio
 	}
 	st := Store{URL: addr, Region: in.Region, KeyID: in.KeyID, secret: in.Secret, password: in.Password}
 	// Try it for real: this makes the folder the panel's own backups go to.
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	rs, err := p.restic(ctx, st.repo("panel"))
 	if err != nil {
@@ -1058,32 +1058,39 @@ func runPlanDelete(p *Panel, ctx context.Context, s *session, target string) (*J
 	return nil, err
 }
 
-func (p *Panel) handleBoxRestore(w http.ResponseWriter, r *http.Request, s *session) error {
-	id, err := pathID(r)
+// boxTarget reads "backup:address".
+func (p *Panel) boxTarget(ctx context.Context, target string) (*Point, *Store, string, string, error) {
+	id, address, _ := strings.Cut(target, ":")
+	pt, st, err := p.point(ctx, targetID(id))
 	if err != nil {
-		return err
+		return nil, nil, "", "", err
 	}
-	in, err := decode[struct{ Address string }](r)
+	if pt.Kind != "mail" || !slices.Contains(pt.Detail.Boxes, address) {
+		return nil, nil, "", "", userErr(400, "That mailbox isn't in this backup.")
+	}
+	var server string
+	if err := p.db.QueryRowContext(ctx, "SELECT server_id FROM mailboxes WHERE address=?", address).Scan(&server); err != nil {
+		return nil, nil, "", "", userErr(http.StatusConflict, "Add the mailbox "+address+" first, then restore its mail.")
+	}
+	return pt, st, address, server, nil
+}
+
+func previewBoxRestore(p *Panel, ctx context.Context, target string) (*Preview, error) {
+	pt, _, address, _, err := p.boxTarget(ctx, target)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	pt, st, err := p.point(r.Context(), id)
+	return &Preview{Title: "Restore the mail of " + address, Type: address, Verb: "Restore mailbox", TwoFA: true,
+		Goes:  []string{"The mail in " + address + " as it is now, replaced by that of " + when(pt.At)},
+		Notes: []string{"The present mail goes to the server's trash for 7 days, so messages that came in since then can still be found there."}}, nil
+}
+
+func runBoxRestore(p *Panel, ctx context.Context, s *session, target string) (*Job, error) {
+	pt, st, address, server, err := p.boxTarget(ctx, target)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if pt.Kind != "mail" || !slices.Contains(pt.Detail.Boxes, in.Address) {
-		return userErr(400, "That mailbox isn't in this backup.")
-	}
-	server := pt.ServerID
-	if err := p.db.QueryRowContext(r.Context(), "SELECT server_id FROM mailboxes WHERE address=?", in.Address).Scan(&server); err != nil {
-		return userErr(http.StatusConflict, "Add the mailbox "+in.Address+" first, then restore its mail.")
-	}
-	p.log(r, s, "mail.restore", in.Address, when(pt.At))
-	job, err := p.start(Job{Kind: "restore-backup", Title: "Restore the mail of " + in.Address, ServerID: server, By: s.Name}, func(ctx context.Context, out func(wire.Progress)) error {
-		return p.call(ctx, server, wire.OpMailRestore, wire.MailRestore{Repo: st.repo(pt.folder), Snapshot: pt.Snapshot, Address: in.Address}, nil, progress(out))
+	return p.start(Job{Kind: "restore-backup", Title: "Restore the mail of " + address, ServerID: server, By: s.Name}, func(ctx context.Context, out func(wire.Progress)) error {
+		return p.call(ctx, server, wire.OpMailRestore, wire.MailRestore{Repo: st.repo(pt.folder), Snapshot: pt.Snapshot, Address: address}, nil, progress(out))
 	})
-	if err != nil {
-		return err
-	}
-	return reply(w, job)
 }

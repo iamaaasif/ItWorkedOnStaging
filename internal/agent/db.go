@@ -139,10 +139,11 @@ func (a *Agent) dbClient(d wire.Database) (args, env []string, cleanup func(), e
 		return nil, env, cleanup, nil
 	}
 	cnf := filepath.Join(dir, "client.cnf")
-	text := fmt.Sprintf("[client]\nhost=%s\nport=%d\nuser=%s\npassword=\"%s\"\nconnect_timeout=20\nssl\n", d.Host, d.Port, d.User, d.Password)
+	text := fmt.Sprintf("[client]\nhost=%s\nport=%d\nuser=%s\npassword=\"%s\"\nssl\n", d.Host, d.Port, d.User, d.Password)
 	if d.CA != "" {
 		text += "ssl-ca=" + ca + "\nssl-verify-server-cert\n"
 	}
+	text += "[mysql]\nconnect_timeout=20\n" // the dump program doesn't know this one
 	if err := os.WriteFile(cnf, []byte(text), 0o600); err != nil {
 		cleanup()
 		return nil, nil, nil, err

@@ -191,7 +191,6 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("POST /api/backups/stores/{id}/key", p.handleStoreKey)
 	auth("POST /api/backups/{id}/copy", p.handleBackupCopy)
 	auth("POST /api/backups/{id}/recover", p.handleBackupRecover)
-	auth("POST /api/backups/{id}/mailbox", p.handleBoxRestore)
 	auth("GET /api/backups/{id}/download", p.handleBackupDownload)
 
 	auth("GET /api/databases", p.handleDatabases)

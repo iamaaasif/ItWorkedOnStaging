@@ -823,8 +823,35 @@ func reloadNginx(ctx context.Context) error {
 	if _, err := run(ctx, "nginx", "-t"); err != nil {
 		return fmt.Errorf("nginx rejected the change, so nothing was changed: %w", err)
 	}
-	_, err := run(ctx, "systemctl", "reload-or-restart", "nginx")
-	return err
+	old := nginxWorkers()
+	if _, err := run(ctx, "systemctl", "reload-or-restart", "nginx"); err != nil {
+		return err
+	}
+	// The old workers go on for a moment. Wait for them to let go, so that
+	// whoever is sent here next finds the new setup.
+	for range 50 {
+		now := nginxWorkers()
+		if !slices.ContainsFunc(old, func(p string) bool { return slices.Contains(now, p) }) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+// nginxWorkers lists the processes that take new visitors.
+func nginxWorkers() (pids []string) {
+	l, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, f := range l {
+		if strings.TrimRight(readFile(f), "\x00 \n") == "nginx: worker process" {
+			pids = append(pids, filepath.Base(filepath.Dir(f)))
+		}
+	}
+	return
 }
 
 func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
@@ -837,7 +864,8 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 	if w := otherWeb(listeners(ctx)); w != "" {
 		return errors.New(w + " serves the web on this server, so the panel can't publish sites here")
 	}
-	if conf, err := run(ctx, "nginx", "-T"); err == nil {
+	conf, err := run(ctx, "nginx", "-T")
+	if err == nil {
 		for _, f := range nginxSites(conf) {
 			if f.Host == s.Host || slices.Contains(f.Aliases, s.Host) {
 				return fmt.Errorf("%s is already set up on this server in %s, which the panel didn't write; remove it there first", s.Host, f.Config)
@@ -869,6 +897,14 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 		files[nginxDir+"/"+name+".crt"] = fileChange{[]byte(s.Cert), 0o644}
 		files[nginxDir+"/"+name+".key"] = fileChange{[]byte(s.Key), 0o600}
 	}
+	if !reDefaultTLS.MatchString(conf) {
+		// Without this, names nobody set up get the first site in the folder.
+		v6 := ""
+		if exists("/proc/net/if_inet6") {
+			v6 = " listen [::]:443 ssl default_server;"
+		}
+		files[nginxConf+"/iwos-default.conf"] = fileChange{[]byte("server { listen 443 ssl default_server;" + v6 + " ssl_reject_handshake on; }\n"), 0o644}
+	}
 	if s.AuthUser != "" {
 		// Bcrypt hashes; nginx workers, not root, read this file.
 		files[nginxDir+"/"+name+".htpasswd"] = fileChange{[]byte(s.AuthUser + ":" + s.AuthHash + "\n"), 0o644}
@@ -884,6 +920,8 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 	a.refreshGuard(ctx)
 	return nil
 }
+
+var reDefaultTLS = regexp.MustCompile(`listen [^;]*443[^;]*default_server`)
 
 func (a *Agent) removeSite(ctx context.Context, host string) error {
 	if !wire.ValidHost(host) {

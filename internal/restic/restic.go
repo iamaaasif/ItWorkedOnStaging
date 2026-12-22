@@ -113,7 +113,8 @@ func (t *tail) Write(p []byte) (int, error) {
 }
 
 func (r Restic) fail(ctx context.Context, err error, t *tail) error {
-	if ctx.Err() != nil {
+	late := errors.Is(ctx.Err(), context.DeadlineExceeded) && len(t.b) > 0
+	if ctx.Err() != nil && !late { // when out of time, say what it was stuck on
 		return ctx.Err()
 	}
 	msg := ""
