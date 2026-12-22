@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -65,7 +66,9 @@ type Metrics struct {
 	DiskTotal uint64    `json:"diskTotal"`
 	NetIn     float64   `json:"netIn"` // bytes per second
 	NetOut    float64   `json:"netOut"`
-	Uptime    int64     `json:"uptime"` // seconds
+	Uptime    int64     `json:"uptime"`           // seconds
+	Down      []string  `json:"down,omitempty"`   // managed services and apps that have failed
+	Reboot    bool      `json:"reboot,omitempty"` // an update waits for a restart
 }
 
 type Service struct {
@@ -82,9 +85,21 @@ type ServiceAction struct {
 	Action string `json:"action"` // restart or reload
 }
 
-// AppSpec is the desired state of one Node app.
+// Kinds of app. An empty kind is a Node app.
+const (
+	KindNode      = "node"
+	KindWordPress = "wordpress"
+	KindPHP       = "php"
+	KindStatic    = "static"
+)
+
+// AppSpec is the desired state of one app.
 type AppSpec struct {
 	Name       string `json:"name"`
+	Kind       string `json:"kind,omitempty"`
+	PHP        string `json:"php,omitempty"`    // version, for PHP and WordPress
+	Public     string `json:"public,omitempty"` // web folder inside a release, for PHP and static sites from Git
+	Cron       []Cron `json:"cron,omitempty"`
 	Node       string `json:"node"` // major version
 	Repo       string `json:"repo"`
 	Branch     string `json:"branch"`
@@ -97,7 +112,23 @@ type AppSpec struct {
 	MemoryMB   int    `json:"memoryMB"`
 }
 
+// Cron is one scheduled command, run as the app's own user.
+type Cron struct {
+	When    string `json:"when"` // five fields
+	Command string `json:"command"`
+}
+
+// IsNode, FromGit and UsesPHP save everyone from comparing kinds.
+func (s AppSpec) IsNode() bool  { return s.Kind == "" || s.Kind == KindNode }
+func (s AppSpec) UsesPHP() bool { return s.Kind == KindPHP || s.Kind == KindWordPress }
+func (s AppSpec) FromGit() bool { return s.Kind != KindWordPress && s.Repo != "" }
+
+// PHPVersions can be installed side by side.
+var PHPVersions = []string{"8.1", "8.2", "8.3", "8.4", "8.5"}
+
 var (
+	reCron   = regexp.MustCompile(`^[0-9*/,-]{1,40}( [0-9*/,-]{1,40}){4}$`)
+	rePublic = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`)
 	reName   = regexp.MustCompile(`^[a-z][a-z0-9-]{1,27}$`)
 	reBranch = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$`)
 	reScp    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[A-Za-z0-9_./~-]+$`)
@@ -118,18 +149,42 @@ func (s AppSpec) Validate() error {
 	switch {
 	case !ValidName(s.Name):
 		return errors.New("app name must be 2 to 28 lower-case letters, digits or dashes, starting with a letter")
-	case !reNode.MatchString(s.Node) || s.Node < "18":
+	case !s.IsNode() && !s.UsesPHP() && s.Kind != KindStatic:
+		return errors.New("that kind of app isn't known")
+	case s.UsesPHP() && !slices.Contains(PHPVersions, s.PHP):
+		return errors.New("pick a PHP version from 8.1 to 8.5")
+	case (s.IsNode() || s.Node != "") && (!reNode.MatchString(s.Node) || s.Node < "18"):
 		return errors.New("Node version must be a major version, 18 or newer")
+	case s.Public != "" && !rePublic.MatchString(s.Public):
+		return errors.New("the web folder must be a plain path such as public or dist")
+	case len(s.Cron) > 50:
+		return errors.New("an app can have up to 50 scheduled commands")
+	}
+	for _, c := range s.Cron {
+		if !reCron.MatchString(c.When) {
+			return errors.New("a schedule needs five fields, such as */5 * * * *")
+		}
+		if !oneLine(c.Command) || strings.TrimSpace(c.Command) == "" {
+			return errors.New("a scheduled command must be a single line")
+		}
+	}
+	if s.Port < 1024 || s.Port > 65000 {
+		return errors.New("port must be between 1024 and 65000")
+	}
+	if !s.IsNode() && !s.FromGit() {
+		return nil
+	}
+	switch {
 	case !validRepo(s.Repo):
 		return errors.New("repository must be an https:// address without a password in it, or an SSH address such as git@bitbucket.org:team/app.git")
 	case !reBranch.MatchString(s.Branch) || strings.Contains(s.Branch, ".."):
 		return errors.New("branch name isn't valid")
 	case !oneLine(s.Install) || !oneLine(s.Build) || !oneLine(s.Start):
 		return errors.New("commands must be a single line")
+	case !s.IsNode():
+		return nil
 	case strings.TrimSpace(s.Start) == "":
 		return errors.New("a start command is needed")
-	case s.Port < 1024 || s.Port > 65000:
-		return errors.New("port must be between 1024 and 65000")
 	case s.HealthPath != "" && !reHealth.MatchString(s.HealthPath):
 		return errors.New("health check path must start with /")
 	case s.HealthSecs < 1 || s.HealthSecs > 300:

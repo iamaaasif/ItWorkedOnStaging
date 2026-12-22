@@ -40,7 +40,13 @@ type appState struct {
 	Port     int    `json:"port"` // the port the live release runs on
 	Node     string `json:"node"`
 	BasePort int    `json:"basePort"`
+	Kind     string `json:"kind,omitempty"`
+	PHP      string `json:"php,omitempty"`
+	// DBs are the app's databases on this server. They go when the app does.
+	DBs []string `json:"dbs,omitempty"`
 }
+
+func (st appState) node() bool { return st.Kind == "" || st.Kind == wire.KindNode }
 
 func (a *Agent) appDir(app string) string   { return filepath.Join(a.AppsDir, app) }
 func (a *Agent) stateDir(app string) string { return filepath.Join(a.StateDir, "apps", app) }
@@ -139,7 +145,12 @@ func (a *Agent) provision(ctx context.Context, s wire.AppSpec) (*wire.ProvisionR
 		return nil, err
 	}
 	if _, err := a.loadState(s.Name); err != nil {
-		if err := a.saveState(s.Name, appState{BasePort: s.Port}); err != nil {
+		if err := a.saveState(s.Name, appState{BasePort: s.Port, Kind: s.Kind, PHP: s.PHP}); err != nil {
+			return nil, err
+		}
+	}
+	if !s.IsNode() {
+		if err := a.prepareWeb(ctx, s, uid, gid); err != nil {
 			return nil, err
 		}
 	}
@@ -164,6 +175,9 @@ func (a *Agent) deploy(ctx context.Context, d wire.Deploy, emit func(any) error)
 	}
 	if !wire.ValidRelease(d.Release) {
 		return nil, errors.New("bad release name")
+	}
+	if !d.Spec.IsNode() && !d.Spec.FromGit() {
+		return nil, errors.New("this app has no Git repository to deploy from")
 	}
 	app := d.Spec.Name
 	unlock, err := a.lock(app)
@@ -218,13 +232,15 @@ rm -rf .git
 		return nil, err
 	}
 
-	var node string
-	err = timed(emit, "Node "+d.Spec.Node, func(line func(string)) (err error) {
-		node, err = a.ensureNode(ctx, d.Spec.Node, line)
-		return
-	})
-	if err != nil {
-		return nil, err
+	node := "/usr/local"
+	if d.Spec.Node != "" {
+		err = timed(emit, "Node "+d.Spec.Node, func(line func(string)) (err error) {
+			node, err = a.ensureNode(ctx, d.Spec.Node, line)
+			return
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	env, err := envFile(d.Env)
 	if err != nil {
@@ -250,10 +266,23 @@ rm -rf .git
 			return nil, err
 		}
 	}
-	if err := a.takeOver(ctx, d.Spec, &st, d.Release, node, env, emit); err != nil {
+	if d.Spec.IsNode() {
+		err = a.takeOver(ctx, d.Spec, &st, d.Release, node, env, emit)
+	} else {
+		if _, err := os.Stat(filepath.Join(rel, d.Spec.Public)); err != nil {
+			return nil, fmt.Errorf("the build has no folder called %q to serve", d.Spec.Public)
+		}
+		err = a.publish(ctx, d.Spec, &st, d.Release, d.Env, emit)
+	}
+	if err != nil {
 		return nil, err
 	}
 	live = true
+	if d.Spec.IsNode() {
+		if err := a.applyCron(d.Spec, d.Env, gid); err != nil {
+			_ = emit(wire.Progress{Step: "Schedules", Line: "Warning: " + err.Error()})
+		}
+	}
 	a.prune(app, st)
 	return info, nil
 }
@@ -278,6 +307,12 @@ func (a *Agent) activate(ctx context.Context, d wire.Activate, emit func(any) er
 	if rel == "" {
 		rel = st.Live
 	}
+	if !d.Spec.IsNode() && (rel == "" || !d.Spec.FromGit()) {
+		if d.Spec.FromGit() {
+			return nil, errors.New("nothing has been deployed yet")
+		}
+		return &wire.ReleaseInfo{}, a.publish(ctx, d.Spec, &st, "", d.Env, emit)
+	}
 	if rel == "" {
 		return nil, errors.New("nothing has been deployed yet")
 	}
@@ -286,6 +321,9 @@ func (a *Agent) activate(ctx context.Context, d wire.Activate, emit func(any) er
 	}
 	if _, err := os.Stat(filepath.Join(a.appDir(app), "releases", rel)); err != nil {
 		return nil, fmt.Errorf("release %s is no longer on the server", rel)
+	}
+	if !d.Spec.IsNode() {
+		return &wire.ReleaseInfo{Release: rel}, a.publish(ctx, d.Spec, &st, rel, d.Env, emit)
 	}
 	node, err := a.ensureNode(ctx, d.Spec.Node, func(l string) { _ = emit(wire.Progress{Step: "Node", Line: l}) })
 	if err != nil {
@@ -297,6 +335,11 @@ func (a *Agent) activate(ctx context.Context, d wire.Activate, emit func(any) er
 	}
 	if err := a.takeOver(ctx, d.Spec, &st, rel, node, env, emit); err != nil {
 		return nil, err
+	}
+	if _, gid, err := ids(app); err == nil {
+		if err := a.applyCron(d.Spec, d.Env, gid); err != nil {
+			_ = emit(wire.Progress{Step: "Schedules", Line: "Warning: " + err.Error()})
+		}
 	}
 	return &wire.ReleaseInfo{Release: rel}, nil
 }
@@ -530,25 +573,9 @@ func (a *Agent) pointNginx(ctx context.Context, app string, port int, line func(
 		line("Nginx isn't installed here, so only the local port changed")
 		return nil
 	}
-	file := "/etc/nginx/conf.d/iwos-app-" + app + ".conf"
-	before, readErr := os.ReadFile(file)
-	text := fmt.Sprintf("# Managed by iwos-agent.\nupstream iwos_%s {\n    server 127.0.0.1:%d;\n    keepalive 16;\n}\n", strings.ReplaceAll(app, "-", "_"), port)
-	if err := writeAtomic(file, []byte(text), 0o644, 0, 0); err != nil {
-		return err
-	}
-	undo := func() {
-		if readErr != nil {
-			os.Remove(file)
-		} else {
-			_ = writeAtomic(file, before, 0o644, 0, 0)
-		}
-	}
-	if _, err := run(ctx, "nginx", "-t"); err != nil {
-		undo()
-		return fmt.Errorf("nginx rejected the change: %w", err)
-	}
-	if _, err := run(ctx, "systemctl", "reload-or-restart", "nginx"); err != nil {
-		undo()
+	a.nginxMu.Lock()
+	defer a.nginxMu.Unlock()
+	if err := changeFiles(map[string]fileChange{upstreamFile(app): {upstreamText(app, port), 0o644}}, func() error { return reloadNginx(ctx) }); err != nil {
 		return err
 	}
 	line(fmt.Sprintf("Nginx now sends traffic to port %d", port))
@@ -592,6 +619,25 @@ func (a *Agent) appStatus(ctx context.Context, app string) (*wire.AppStatus, err
 		return nil, err
 	}
 	out := &wire.AppStatus{State: "new", Release: st.Live, Port: st.Port, Node: st.Node, Releases: a.releases(app)}
+	if !st.node() {
+		out.Port = 0
+		service := "nginx"
+		if st.PHP != "" {
+			service = phpService(st.PHP)
+			if !exists(poolFile(st.PHP, app)) {
+				return out, nil
+			}
+		}
+		p, err := show(ctx, service, "ActiveState", "ActiveEnterTimestamp")
+		if err != nil {
+			return nil, err
+		}
+		out.Since, out.State = p["ActiveEnterTimestamp"], "running"
+		if p["ActiveState"] != "active" {
+			out.State = "failed"
+		}
+		return out, nil
+	}
 	if st.Live == "" {
 		return out, nil
 	}
@@ -616,10 +662,17 @@ func (a *Agent) appLogs(ctx context.Context, app string, emit func(any) error) e
 	if !wire.ValidName(app) {
 		return errors.New("bad app name")
 	}
-	if _, err := a.loadState(app); err != nil {
+	st, err := a.loadState(app)
+	if err != nil {
 		return err
 	}
-	err := stream(ctx, func(l string) { _ = emit(wire.LogLine{Line: l}) },
+	if !st.node() {
+		if err := a.webLogs(ctx, app, emit); ctx.Err() == nil {
+			return err
+		}
+		return nil
+	}
+	err = stream(ctx, func(l string) { _ = emit(wire.LogLine{Line: l}) },
 		"journalctl", "--no-pager", "-o", "short-iso", "--no-hostname", "-n", "200", "-f", "-u", "iwos-"+app+"@*")
 	if ctx.Err() != nil {
 		return nil
@@ -649,7 +702,12 @@ func (a *Agent) trashApp(ctx context.Context, app string) error {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		return err
 	}
-	if st.BasePort != 0 {
+	os.Remove(cronFile(app))
+	if st.PHP != "" {
+		os.Remove(poolFile(st.PHP, app))
+		_, _ = run(ctx, "systemctl", "reload-or-restart", phpService(st.PHP))
+	}
+	if st.node() && st.BasePort != 0 {
 		for _, p := range []int{st.BasePort, st.BasePort + 1} {
 			_, _ = run(ctx, "systemctl", "disable", "--now", "--quiet", "--", unit(app, p))
 			_, _ = run(ctx, "systemctl", "reset-failed", "--", unit(app, p))
@@ -689,7 +747,7 @@ func (a *Agent) restoreApp(ctx context.Context, d wire.Activate, emit func(any) 
 	}
 	os.RemoveAll(bin)
 	st, err := a.loadState(app)
-	if err != nil || st.Live == "" {
+	if err != nil || st.Live == "" && (st.node() || d.Spec.FromGit()) {
 		return &wire.ReleaseInfo{}, err
 	}
 	return a.activate(ctx, wire.Activate{Spec: d.Spec, Env: d.Env}, emit)
@@ -710,12 +768,19 @@ func (a *Agent) emptyTrash(ctx context.Context) {
 		if err != nil || at.After(limit) || !wire.ValidName(e.Name()) {
 			continue
 		}
+		var st appState
+		_ = json.Unmarshal([]byte(readFile(filepath.Join(a.TrashDir, e.Name(), "state/state.json"))), &st)
+		for _, db := range st.DBs {
+			if err := dropLocalDB(ctx, db); err != nil {
+				a.Log.Error("purge failed", "database", db, "err", err)
+			}
+		}
 		if err := os.RemoveAll(filepath.Join(a.TrashDir, e.Name())); err != nil {
 			a.Log.Error("purge failed", "app", e.Name(), "err", err)
 			continue
 		}
 		if _, err := os.Stat(a.appDir(e.Name())); err != nil {
-			os.Remove("/etc/nginx/conf.d/iwos-app-" + e.Name() + ".conf")
+			a.dropSites(ctx, e.Name())
 			_, _ = run(ctx, "userdel", "--", appUser(e.Name()))
 		}
 		a.Log.Info("purged from trash", "app", e.Name())

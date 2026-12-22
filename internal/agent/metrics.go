@@ -56,6 +56,12 @@ func (s *sampler) sample() wire.Metrics {
 	return m
 }
 
+func diskFree(p string) (uint64, error) {
+	var st syscall.Statfs_t
+	err := syscall.Statfs(p, &st)
+	return st.Bavail * uint64(st.Bsize), err
+}
+
 func hello(version string) wire.Hello {
 	h := wire.Hello{Version: version, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemTotal: memInfo()["MemTotal"]}
 	h.Hostname, _ = os.Hostname()

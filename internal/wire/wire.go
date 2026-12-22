@@ -20,17 +20,27 @@ const (
 	pingTimeout = 15 * time.Second
 	sendTimeout = 30 * time.Second
 	chunkBuffer = 512
+	window      = 256 // chunks a sender may be ahead of its reader; less than chunkBuffer
+	ackEvery    = 64
 )
 
 // ErrClosed is returned by calls that were in flight when the link dropped.
 var ErrClosed = errors.New("agent link closed")
 
 type frame struct {
-	Type string          `json:"t"` // req, res, chunk, cancel, event
+	Type string          `json:"t"` // req, res, chunk, ack, cancel, event
 	ID   uint64          `json:"id,omitempty"`
 	Op   string          `json:"op,omitempty"`
 	Body json.RawMessage `json:"body,omitempty"`
 	Err  string          `json:"err,omitempty"`
+	N    int             `json:"n,omitempty"` // chunks consumed, in an ack
+}
+
+// serving is a request being answered. credit is what keeps a slow reader from
+// piling up output: sending a chunk takes one, an ack gives them back.
+type serving struct {
+	cancel context.CancelFunc
+	credit chan struct{}
 }
 
 // Handler answers one request. emit streams partial output back to the caller.
@@ -54,14 +64,14 @@ type Peer struct {
 	mu      sync.Mutex
 	nextID  uint64
 	pending map[uint64]*call
-	running map[uint64]context.CancelFunc
+	running map[uint64]serving
 	closed  chan struct{}
 }
 
 func NewPeer(ws *websocket.Conn, h Handler, ev EventFunc) *Peer {
 	ws.SetReadLimit(maxFrame)
 	return &Peer{ws: ws, handler: h, onEvent: ev,
-		pending: map[uint64]*call{}, running: map[uint64]context.CancelFunc{}, closed: make(chan struct{})}
+		pending: map[uint64]*call{}, running: map[uint64]serving{}, closed: make(chan struct{})}
 }
 
 func (p *Peer) send(ctx context.Context, f frame) error {
@@ -107,9 +117,13 @@ func (p *Peer) Call(ctx context.Context, op string, in, out any, onChunk func(js
 	if err := p.send(context.Background(), frame{Type: "req", ID: id, Op: op, Body: body}); err != nil {
 		return fmt.Errorf("%w: %v", ErrClosed, err)
 	}
+	seen := 0
 	chunk := func(b json.RawMessage) {
 		if onChunk != nil {
 			onChunk(b)
+		}
+		if seen++; seen%ackEvery == 0 {
+			_ = p.send(context.Background(), frame{Type: "ack", ID: id, N: ackEvery})
 		}
 	}
 	for {
@@ -182,10 +196,20 @@ func (p *Peer) Run(ctx context.Context) error {
 			p.serve(ctx, f)
 		case "cancel":
 			p.mu.Lock()
-			stop := p.running[f.ID]
+			sv, ok := p.running[f.ID]
 			p.mu.Unlock()
-			if stop != nil {
-				stop()
+			if ok {
+				sv.cancel()
+			}
+		case "ack":
+			p.mu.Lock()
+			sv := p.running[f.ID]
+			p.mu.Unlock()
+			for range min(f.N, window) {
+				select {
+				case <-sv.credit:
+				default:
+				}
 			}
 		case "event":
 			if p.onEvent != nil {
@@ -212,8 +236,9 @@ func (p *Peer) Run(ctx context.Context) error {
 
 func (p *Peer) serve(ctx context.Context, f frame) {
 	ctx, cancel := context.WithCancel(ctx)
+	sv := serving{cancel, make(chan struct{}, window)}
 	p.mu.Lock()
-	p.running[f.ID] = cancel
+	p.running[f.ID] = sv
 	p.mu.Unlock()
 	go func() {
 		defer func() {
@@ -223,7 +248,7 @@ func (p *Peer) serve(ctx context.Context, f frame) {
 			cancel()
 		}()
 		res := frame{Type: "res", ID: f.ID}
-		out, err := p.safeHandle(ctx, f)
+		out, err := p.safeHandle(ctx, f, sv.credit)
 		if err != nil {
 			res.Err = err.Error()
 		} else if out != nil {
@@ -235,7 +260,7 @@ func (p *Peer) serve(ctx context.Context, f frame) {
 	}()
 }
 
-func (p *Peer) safeHandle(ctx context.Context, f frame) (out any, err error) {
+func (p *Peer) safeHandle(ctx context.Context, f frame, credit chan struct{}) (out any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("internal error in %s: %v", f.Op, r)
@@ -249,6 +274,11 @@ func (p *Peer) safeHandle(ctx context.Context, f frame) (out any, err error) {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
+		}
+		select {
+		case credit <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 		return p.send(context.Background(), frame{Type: "chunk", ID: f.ID, Body: b})
 	})

@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -34,14 +35,24 @@ type Agent struct {
 	TrashDir string // /srv/iwos/trash
 	NodeDir  string // /opt/iwos/node
 	Drain    time.Duration
-	Log      *slog.Logger
+	// WordPress is where its releases are downloaded from.
+	WordPress string
+	Log       *slog.Logger
 
 	locks  sync.Map
 	nodeMu sync.Mutex
+	// nginxMu keeps changes to the web server one at a time, because each one
+	// tests and reloads the whole config.
+	nginxMu sync.Mutex
+	down    atomic.Pointer[[]string]
 }
 
 func New(version string) *Agent {
-	return &Agent{Version: version, StateDir: "/var/lib/iwos-agent", AppsDir: "/srv/iwos/apps", TrashDir: "/srv/iwos/trash",
+	wp := os.Getenv("IWOS_WP_BASE")
+	if wp == "" {
+		wp = "https://wordpress.org"
+	}
+	return &Agent{Version: version, WordPress: wp, StateDir: "/var/lib/iwos-agent", AppsDir: "/srv/iwos/apps", TrashDir: "/srv/iwos/trash",
 		NodeDir: "/opt/iwos/node", Drain: 3 * time.Second, Log: slog.Default()}
 }
 
@@ -156,6 +167,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 		}
 	}()
+	go a.watchDown(ctx)
 	wait := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -203,6 +215,7 @@ func (a *Agent) link(ctx context.Context, panel string) error {
 			return
 		}
 		a.Log.Info("linked", "panel", panel)
+		os.Remove(a.pending()) // an update that got this far is good
 		var s sampler
 		s.sample()
 		first := time.After(time.Second)
@@ -215,7 +228,7 @@ func (a *Agent) link(ctx context.Context, panel string) error {
 			case <-first:
 			case <-t.C:
 			}
-			_ = peer.Event(ctx, wire.EvMetrics, s.sample())
+			_ = peer.Event(ctx, wire.EvMetrics, a.sample(&s))
 		}
 	}()
 	return peer.Run(ctx)
@@ -314,6 +327,58 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.FileSearch) (any, error) {
 			return files(r.App, func(f *appFiles) (any, error) { return nil, f.search(ctx, r.Query, emit) })
 		})
+	case wire.OpFileZip:
+		return into(body, func(r wire.FileRef) (any, error) {
+			return files(r.App, func(f *appFiles) (any, error) { return nil, f.zip(ctx, r.Path, emitter(emit)) })
+		})
+	case wire.OpFileUnzip:
+		return into(body, func(r wire.FileRef) (any, error) {
+			return files(r.App, func(f *appFiles) (any, error) { return f.unzip(ctx, r.Path) })
+		})
+
+	case wire.OpStackInfo:
+		return stack(), nil
+	case wire.OpStackInstall:
+		return into(body, func(r wire.StackInstall) (any, error) { return a.installStack(ctx, r.Stack, emit) })
+	case wire.OpAppSetup:
+		return into(body, func(r wire.AppSetup) (any, error) { return nil, a.setupWordPress(ctx, r, emit) })
+	case wire.OpAppURL:
+		return into(body, func(r wire.AppURL) (any, error) { return nil, a.moveWordPress(ctx, r.Spec, r.URL, emit) })
+	case wire.OpSiteApply:
+		return into(body, func(r wire.Site) (any, error) { return nil, a.applySite(ctx, r) })
+	case wire.OpSiteRemove:
+		return into(body, func(r wire.SiteRef) (any, error) { return nil, a.removeSite(ctx, r.Host) })
+
+	case wire.OpDBCreate:
+		return into(body, func(r wire.AppDB) (any, error) { return nil, a.createDB(ctx, r.App, r.Database) })
+	case wire.OpDBDrop:
+		return into(body, func(r wire.AppDB) (any, error) { return nil, a.dropDB(ctx, r.App, r.Name) })
+	case wire.OpDBGrant:
+		return into(body, func(r wire.DBGrant) (any, error) {
+			return nil, a.grantDB(ctx, r, func(l string) { _ = emit(wire.Progress{Step: "Database", Line: l}) })
+		})
+
+	case wire.OpBackupRun:
+		return into(body, func(r wire.BackupRun) (any, error) { return a.backup(ctx, r, emit) })
+	case wire.OpBackupRestore:
+		return into(body, func(r wire.Restore) (any, error) { return a.restoreBackup(ctx, r, emit) })
+	case wire.OpBackupForget:
+		return into(body, func(r wire.SnapshotRef) (any, error) { return nil, a.backupForget(ctx, r) })
+	case wire.OpBackupDump:
+		return into(body, func(r wire.BackupDump) (any, error) { return nil, a.dumpBackup(ctx, r, emit) })
+	case wire.OpBackupTest:
+		return into(body, func(r wire.Repo) (any, error) { return nil, a.resticTest(ctx, r) })
+
+	case wire.OpSecurity:
+		return a.security(ctx)
+	case wire.OpSecurityApply:
+		return into(body, func(r wire.Security) (any, error) { return nil, a.applySecurity(ctx, r, emit) })
+	case wire.OpMailApply:
+		return into(body, func(r wire.MailRelay) (any, error) { return nil, a.applyMail(ctx, r, emit) })
+	case wire.OpReboot:
+		return nil, reboot(ctx)
+	case wire.OpAgentUpdate:
+		return into(body, func(r wire.AgentUpdate) (any, error) { return nil, a.update(ctx, r) })
 	}
 	return nil, fmt.Errorf("this agent doesn't know the operation %q; it may need an update", op)
 }
