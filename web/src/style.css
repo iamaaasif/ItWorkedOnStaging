@@ -152,3 +152,8 @@ summary { cursor: pointer }
 .kind.on { border-color: var(--ac); background: var(--acb) } .kind:has(:focus-visible) { outline: 2px solid var(--ac); outline-offset: 2px }
 .pairs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)) }
 .kinds { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)) }
+.data { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 20px; align-items: start }
+.grid td, .grid th { white-space: nowrap } .grid .sel td { background: var(--acb) }
+.grid thead th { position: sticky; top: 0; background: var(--pn) }
+button.chip { cursor: pointer; font-family: inherit } button.chip.on { background: var(--acb); color: var(--fg); border-color: var(--ac) }
+@media (max-width: 900px) { .data { grid-template-columns: minmax(0, 1fr) } }

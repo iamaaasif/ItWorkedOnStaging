@@ -3,6 +3,7 @@ package panel
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -76,7 +77,7 @@ func (p *Panel) handleSecuritySave(w http.ResponseWriter, r *http.Request, s *se
 	if from == "" {
 		from = "anywhere"
 	}
-	what := fmt.Sprintf("firewall %t, web %s, SSH from %s, keys only %t", in.Firewall, in.Web, from, in.SSHKeysOnly)
+	what := fmt.Sprintf("firewall %t, web %s, SSH on port %d from %s, keys only %t", in.Firewall, in.Web, in.SSHPort, from, in.SSHKeysOnly)
 	return p.serverJob(w, r, s, "security", "Apply the settings of", what, func(ctx context.Context, sv *Server, out func(wire.Progress)) error {
 		return p.call(ctx, sv.ID, wire.OpSecurityApply, in, nil, progress(out))
 	})
@@ -227,10 +228,17 @@ func (p *Panel) handleAgentUpdate(w http.ResponseWriter, r *http.Request, s *ses
 		return userErr(http.StatusConflict, "Something is still running on "+sv.Name+". Update it after that.")
 	}
 	h := sha256.Sum256(b)
+	// The signature's file names the version, which is part of what is signed.
+	line, err := os.ReadFile(filepath.Join(p.cfg.AgentDir, "iwos-agent-linux-"+arch+".sig"))
+	version, sig64, _ := strings.Cut(strings.TrimSpace(string(line)), " ")
+	sig, sigErr := base64.StdEncoding.DecodeString(sig64)
+	if err != nil || sigErr != nil || len(sig) == 0 {
+		return userErr(http.StatusConflict, "The panel's agent for "+arch+" isn't signed. Build it with make agent.")
+	}
 	job, err := p.start(Job{Kind: "update", Title: "Update the agent on " + sv.Name, ServerID: sv.ID, By: s.Name}, func(ctx context.Context, out func(wire.Progress)) error {
 		return step(out, "Update", func(line func(string)) error {
 			before, _ := p.hub.get(sv.ID)
-			if err := p.within(ctx, wait3, sv.ID, wire.OpAgentUpdate, wire.AgentUpdate{SHA256: hex.EncodeToString(h[:]), Version: p.cfg.Version}, nil); err != nil {
+			if err := p.within(ctx, wait3, sv.ID, wire.OpAgentUpdate, wire.AgentUpdate{SHA256: hex.EncodeToString(h[:]), Version: version, Sig: sig}, nil); err != nil {
 				return err
 			}
 			line("Installed. Waiting for it to come back; apps keep running.")

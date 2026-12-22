@@ -55,6 +55,7 @@ func init() {
 		"cyberpanel.box":   {previewCyberBoxDelete, runCyberBoxDelete},
 		"cyberpanel.site":  {previewCyberSiteDelete, runCyberSiteDelete},
 		"database.remove":  {previewDatabaseRemove, runDatabaseRemove},
+		"database.sql":     {previewSQL, runSQL},
 		"domain.remove":    {previewDomainRemove, runDomainRemove},
 		"domain.takeover":  {previewTakeover, runTakeover},
 		"droplet.destroy":  {previewDropletDestroy, runDropletDestroy},
@@ -411,6 +412,7 @@ func runServerRemove(p *Panel, ctx context.Context, s *session, target string) (
 		"DELETE FROM mail_domains WHERE server_id=?",
 		"DELETE FROM mail_servers WHERE server_id=?",
 		"DELETE FROM plans WHERE server_id=?",
+		"DELETE FROM tags WHERE kind='server' AND ref=?",
 		"DELETE FROM servers WHERE id=?",
 	} {
 		if _, err := tx.Exec(q, target); err != nil {

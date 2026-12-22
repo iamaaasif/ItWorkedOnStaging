@@ -26,7 +26,7 @@ import (
 
 const (
 	maxChunk    = 1 << 20
-	maxUpload   = 200 << 20
+	maxUpload   = 10 << 30
 	maxListed   = 2000
 	maxSearch   = 2 << 20
 	maxHits     = 200
@@ -235,15 +235,20 @@ func (f *appFiles) write(w wire.FileWrite) (*wire.FileChunk, error) {
 		return nil, errors.New("bad upload")
 	}
 	if w.Offset+int64(len(w.Data)) > maxUpload {
-		return nil, errors.New("files can be up to 200 MB")
+		return nil, errors.New("files can be up to 10 GB")
 	}
 	uid, gid, err := ids(f.app)
 	if err != nil {
 		return nil, err
 	}
+	// Small files always go through: they may be the fix.
+	if free, err := diskFree(f.Name()); w.Offset > 0 && err == nil && free < 512<<20 {
+		return nil, errors.New("the server's disk is almost full")
+	}
 	part := trashFolder + "/upload-" + w.Upload
 	flags := os.O_WRONLY
 	if w.Offset == 0 {
+		f.Remove(part) // left by a try that was cut off
 		flags |= os.O_CREATE | os.O_EXCL
 	}
 	h, err := f.OpenFile(part, flags, 0o600)
@@ -251,8 +256,11 @@ func (f *appFiles) write(w wire.FileWrite) (*wire.FileChunk, error) {
 		return nil, err
 	}
 	in, err := h.Stat()
-	if err == nil && in.Size() != w.Offset {
+	if err == nil && in.Size() < w.Offset {
 		err = errors.New("upload pieces arrived out of order")
+	}
+	if err == nil && in.Size() > w.Offset { // this piece is sent a second time
+		err = h.Truncate(w.Offset)
 	}
 	if err == nil {
 		_, err = h.WriteAt(w.Data, w.Offset)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,6 +148,7 @@ type App struct {
 	Created     int64        `json:"created"`
 	Deleted     int64        `json:"deleted"`
 	Last        *Release     `json:"last"`
+	Tags        []string     `json:"tags"`
 }
 
 type Release struct {
@@ -188,6 +190,13 @@ func (p *Panel) apps(ctx context.Context, where string, args ...any) ([]App, err
 		FROM apps a JOIN products p ON p.id=a.product_id JOIN servers s ON s.id=a.server_id
 		LEFT JOIN releases l ON l.app_id=a.id AND l.number=(SELECT max(number) FROM releases WHERE app_id=a.id)
 		WHERE `+where+` ORDER BY a.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := p.tags(ctx, "app")
+	for i := range list {
+		list[i].Tags = append([]string{}, tags[strconv.FormatInt(list[i].ID, 10)]...)
+	}
 	return list, err
 }
 

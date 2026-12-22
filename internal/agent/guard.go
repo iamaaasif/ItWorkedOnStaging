@@ -155,7 +155,7 @@ func (a *Agent) applyGuard(ctx context.Context, g wire.Guard, emit func(any) err
 			writeAtomic("/etc/fail2ban/filter.d/iwos-scan.conf", []byte(scanFilter), 0o644, 0, 0)); err != nil {
 			return err
 		}
-		text, skipped := guardConf(g, exists("/usr/sbin/nginx"), exists(dovecotConf))
+		text, skipped := guardConf(g, sshPorts(sshd(ctx)), exists("/usr/sbin/nginx"), exists(dovecotConf))
 		if exists("/usr/sbin/nginx") {
 			if err := prepareWebJails(); err != nil {
 				return err
@@ -202,7 +202,7 @@ func (a *Agent) refreshGuard(ctx context.Context) {
 	if json.Unmarshal([]byte(readFile(a.guardFile())), &g) != nil || g.Validate() != nil {
 		return
 	}
-	text, _ := guardConf(g, exists("/usr/sbin/nginx"), exists(dovecotConf))
+	text, _ := guardConf(g, sshPorts(sshd(ctx)), exists("/usr/sbin/nginx"), exists(dovecotConf))
 	if exists("/usr/sbin/nginx") {
 		_ = prepareWebJails()
 	}
@@ -227,13 +227,13 @@ func prepareWebJails() error {
 	return writeAtomic(filepath.Join(nginxConf, "iwos-common.conf"), []byte(nginxCommon), 0o644, 0, 0)
 }
 
-func guardConf(g wire.Guard, web, mail bool) (string, []string) {
+func guardConf(g wire.Guard, ssh []int, web, mail bool) (string, []string) {
 	var b strings.Builder
 	var skipped []string
 	fmt.Fprintf(&b, "# Managed by iwos-agent. Changes here are overwritten.\n[DEFAULT]\nbanaction = nftables[type=multiport]\nbanaction_allports = nftables[type=allports]\nmaxretry = %d\nfindtime = %dm\nbantime = %dm\nignoreip = 127.0.0.1/8 ::1 %s\n",
 		g.MaxRetry, g.FindMins, g.BanMins, strings.Join(g.Ignore, " "))
 	on := func(j string) bool { return slices.Contains(g.Jails, j) }
-	fmt.Fprintf(&b, "\n[sshd]\nenabled = %t\nbackend = systemd\n", on("ssh"))
+	fmt.Fprintf(&b, "\n[sshd]\nenabled = %t\nbackend = systemd\nport = %s\n", on("ssh"), strings.Trim(strings.ReplaceAll(fmt.Sprint(ssh), " ", ","), "[]"))
 	for _, j := range []string{"web", "scan"} {
 		if on(j) && web {
 			fmt.Fprintf(&b, "\n[iwos-%[1]s]\nenabled = true\nbackend = auto\nport = http,https\nlogpath = /var/log/nginx/iwos-*.access.log\nfilter = iwos-%[1]s\naction = iwos-nginx[name=iwos-%[1]s]\n", j)

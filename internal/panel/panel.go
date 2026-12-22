@@ -24,6 +24,8 @@ type Config struct {
 	AgentDir   string // folder with the iwos-agent-linux-* binaries
 	Allow      []netip.Prefix
 	TrustProxy []netip.Prefix
+	AccessURL  string // the Cloudflare Access team, https://name.cloudflareaccess.com
+	AccessAUD  string
 	Version    string
 
 	// Where the services are. Only tests change these.
@@ -191,6 +193,7 @@ func (p *Panel) forgetApps(ctx context.Context, where string, arg any) error {
 		"DELETE FROM env_history WHERE app_id IN " + which,
 		"DELETE FROM plans WHERE kind='app' AND app_id IN " + which,
 		"UPDATE snapshots SET app_id=0 WHERE kind='app' AND app_id IN " + which, // the number may be used again
+		"DELETE FROM tags WHERE kind='app' AND ref IN (SELECT CAST(id AS TEXT) FROM apps WHERE " + where + ")",
 		"DELETE FROM domains WHERE app_id<>0 AND app_id IN " + which,
 		"DELETE FROM apps WHERE " + where,
 	} {

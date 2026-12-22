@@ -1,6 +1,6 @@
 import '@fontsource-variable/inter/wght.css'
 import '@fontsource-variable/jetbrains-mono/wght.css'
-import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Component, StrictMode, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { connectLive, get, go, post, useData, useLive, usePath, type App as AppT, type DO, type Product, type Server, type User } from './api'
 import { AppPage, Apps, NewApp } from './pages/Apps'
@@ -10,7 +10,7 @@ import { Login, Setup } from './pages/Gate'
 import { MailPage } from './pages/Mail'
 import { ActivityPage, Settings } from './pages/Misc'
 import Overview, { productTone } from './pages/Overview'
-import { Platform, PlatformApp } from './pages/Platform'
+import { Cluster, Platform, PlatformApp } from './pages/Platform'
 import { NewProduct, ProductPage, Products } from './pages/Products'
 import { NewServer, ServerPage, Servers } from './pages/Servers'
 import './style.css'
@@ -36,6 +36,16 @@ function Root() {
   return <ShellProvider user={state.user}><Frame version={state.version ?? ''} /></ShellProvider>
 }
 
+/** Keeps an error on one screen from taking the menu with it. */
+class Screen extends Component<{ children: ReactNode }, { error: string }> {
+  state = { error: '' }
+  static getDerivedStateFromError(e: unknown) { return { error: e instanceof Error ? e.message : String(e) } }
+  render() {
+    if (!this.state.error) return this.props.children
+    return <div className="col"><div className="note er">This screen ran into an error: {this.state.error}</div><div><button className="btn" onClick={() => location.reload()}>Load it again</button></div></div>
+  }
+}
+
 function page(path: string) {
   const [, a, b, c] = path.split('/')
   switch (a) {
@@ -46,7 +56,7 @@ function page(path: string) {
     case 'domains': return <DomainsPage />
     case 'backups': return <BackupsPage />
     case 'mail': return <MailPage />
-    case 'platform': return b ? <PlatformApp key={b} id={b} /> : <Platform />
+    case 'platform': return b === 'cluster' && c ? <Cluster key={c} id={c} /> : b ? <PlatformApp key={b} id={b} /> : <Platform />
     case 'activity': return <ActivityPage />
     case 'settings': return <Settings />
   }
@@ -89,7 +99,7 @@ function Frame({ version }: { version: string }) {
           <button className="btn" aria-label="Search or jump" onClick={() => setPalette(true)}><Icon name="search" size={15} /><span className="mono mu keys">Ctrl K</span></button>
           <button className="btn" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} onClick={() => { const t = theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); setTheme(t) }}><Icon name="moon" size={15} /></button>
         </div>
-        <div className="page">{page(path)}</div>
+        <div className="page"><Screen key={path.split('/').slice(0, 3).join('/')}>{page(path)}</Screen></div>
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
     </div>

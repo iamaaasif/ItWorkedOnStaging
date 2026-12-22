@@ -318,3 +318,29 @@ export async function revealWithCode(path: string, code: string) {
   if (code) await post('/elevate', { code })
   return get<Record<string, string>>(path)
 }
+
+/** Tags of a server or an app, with a small editor. */
+export function Tags({ kind, id, tags, onSaved }: { kind: 'server' | 'app'; id: string | number; tags: string[]; onSaved: () => void }) {
+  const [edit, setEdit] = useState<string | null>(null)
+  const act = useAction()
+  return (
+    <>
+      {tags.map((t) => <span key={t} className="chip">{t}</span>)}
+      <button className="link sm" onClick={() => setEdit(tags.join(', '))}>{tags.length ? 'Edit tags' : 'Add tags'}</button>
+      {edit !== null && <Modal title="Tags" onClose={() => setEdit(null)}><form className="col" onSubmit={(e) => { e.preventDefault(); act.run(async () => { await api('PUT', '/tags', { kind, ref: String(id), tags: edit.split(',') }); setEdit(null); onSaved() }) }}>
+        <Field label="Tags, with commas between them"><input className="inp" autoFocus value={edit} onChange={(e) => setEdit(e.target.value)} placeholder="client, legacy, eu" /></Field><Err text={act.error} /><div><button className="btn pri" disabled={act.busy}>Save</button></div>
+      </form></Modal>}
+    </>
+  )
+}
+
+/** A filter box and tag buttons above a list. */
+export function useFilter<T extends { name: string; tags: string[] }>(list: T[], words: (x: T) => string) {
+  const [q, setQ] = useState('')
+  const [tag, setTag] = useState('')
+  const all = [...new Set(list.flatMap((x) => x.tags))].sort()
+  const on = all.includes(tag) ? tag : ''
+  const shown = list.filter((x) => (!on || x.tags.includes(on)) && `${x.name} ${x.tags.join(' ')} ${words(x)}`.toLowerCase().includes(q.trim().toLowerCase()))
+  const bar = list.length > 5 || all.length ? <div className="row"><input className="inp" style={{ width: 220 }} aria-label="Filter" placeholder="Filter" value={q} onChange={(e) => setQ(e.target.value)} />{all.map((t) => <button key={t} className={`chip ${on === t ? 'on' : ''}`} aria-pressed={on === t} onClick={() => setTag(on === t ? '' : t)}>{t}</button>)}</div> : null
+  return { shown, bar }
+}

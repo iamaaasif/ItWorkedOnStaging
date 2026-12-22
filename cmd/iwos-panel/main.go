@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -73,6 +74,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	team, aud := os.Getenv("IWOS_ACCESS_TEAM"), os.Getenv("IWOS_ACCESS_AUD")
+	if (team == "") != (aud == "") {
+		return errors.New("set both IWOS_ACCESS_TEAM and IWOS_ACCESS_AUD to check for Cloudflare Access")
+	}
+	if len(allow) == 0 && team == "" {
+		return errors.New("say who may open the panel: set IWOS_ALLOW to your addresses, such as 203.0.113.7,10.8.0.0/24, or IWOS_ACCESS_TEAM and IWOS_ACCESS_AUD for Cloudflare Access. To really let everyone reach the login page, set IWOS_ALLOW=0.0.0.0/0,::/0")
+	}
+	accessURL := ""
+	if team != "" {
+		if !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(team) {
+			return errors.New("IWOS_ACCESS_TEAM is only the name before .cloudflareaccess.com")
+		}
+		accessURL = "https://" + team + ".cloudflareaccess.com"
+	}
 	agentHost := os.Getenv("IWOS_AGENT_HOST")
 	if agentHost == "" {
 		return errors.New("set IWOS_AGENT_HOST to the name or address your servers can reach this panel on")
@@ -85,8 +100,8 @@ func run() error {
 	p, err := panel.Open(panel.Config{
 		DataDir: env("IWOS_DATA", "data"), AgentHost: agentHost, AgentPort: env("IWOS_AGENT_PORT", port),
 		AgentDir: env("IWOS_AGENT_DIR", "bin"), Allow: allow, TrustProxy: trust,
-		Version: version,
-		DOBase:  env("IWOS_DO_API", "https://api.digitalocean.com"), CFBase: env("IWOS_CF_API", "https://api.cloudflare.com/client/v4"),
+		Version: version, AccessURL: accessURL, AccessAUD: aud,
+		DOBase: env("IWOS_DO_API", "https://api.digitalocean.com"), CFBase: env("IWOS_CF_API", "https://api.cloudflare.com/client/v4"),
 		ACMEDir: env("IWOS_ACME_DIR", acme.LetsEncryptURL), DNS: os.Getenv("IWOS_DNS"), PrivateIPs: os.Getenv("IWOS_TEST") == "1",
 	}, slog.Default())
 	if err != nil {

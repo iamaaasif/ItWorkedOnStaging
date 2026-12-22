@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { ago, api, bytes, go, post, useData, type App, type AppDatabase, type AppStatus, type DO, type Env, type Job, type Kind, type Product, type Release, type Server, type Spec, type Zones } from '../api'
-import { Copy, Err, Field, Icon, Link, LiveLog, Loading, Panel, Tone, useAction, useShell } from '../ui'
+import { Copy, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tags, Tone, useAction, useFilter, useShell } from '../ui'
+import { readPM2, type PM2App } from '../pm2'
 import { BackupsPage } from './Backups'
+import { Browser } from './Browse'
 import { DomainList, ServerSelect } from './Domains'
 import { EnvEditor } from './EnvEditor'
 import { Files } from './Files'
@@ -28,7 +30,7 @@ export function AppTable({ apps, hideProduct }: { apps: App[]; hideProduct?: boo
         const [tone, word] = appTone(a)
         return (
           <tr key={a.id}>
-            <td><Link href={`/apps/${a.id}`}><b>{a.name}</b></Link><div className="mono mu">{kindWord(a.spec)} · {a.environment}</div></td>
+            <td><Link href={`/apps/${a.id}`}><b>{a.name}</b></Link><div className="mono mu">{kindWord(a.spec)} · {a.environment}</div>{a.tags.length > 0 && <div className="row" style={{ gap: 4, marginTop: 3 }}>{a.tags.map((t) => <span key={t} className="chip">{t}</span>)}</div>}</td>
             {!hideProduct && <td><Link href={`/products/${a.productId}`}>{a.product}</Link></td>}
             <td><Link href={`/servers/${a.serverId}`}>{a.server}</Link></td>
             <td><Tone level={tone}>{word}</Tone></td>
@@ -43,12 +45,14 @@ export function AppTable({ apps, hideProduct }: { apps: App[]; hideProduct?: boo
 export function Apps() {
   const { attempt, watch } = useShell()
   const { data, error, reload } = useData<App[]>('/apps', ['job'])
+  const f = useFilter((data ?? []).filter((a) => !a.deleted), (a) => `${a.product} ${a.server} ${a.environment}`)
   if (!data) return <Loading error={error} retry={reload} />
   const live = data.filter((a) => !a.deleted), bin = data.filter((a) => a.deleted)
   return (
     <>
       <div className="row between"><h1>Apps</h1><Link className="btn pri" href="/apps/new"><Icon name="plus" size={14} />App</Link></div>
-      <section className="pn">{live.length ? <AppTable apps={live} /> : <div className="empty">No apps on your servers yet.</div>}</section>
+      {f.bar}
+      <section className="pn">{live.length ? f.shown.length ? <AppTable apps={f.shown} /> : <div className="empty">Nothing matches.</div> : <div className="empty">No apps on your servers yet.</div>}</section>
       {bin.length > 0 && <Panel title="Trash" side={<span className="mu sm">Kept for 7 days</span>}>{bin.map((a) => (
         <div className="line" key={a.id} style={{ alignItems: 'center' }}><span className="grow"><b>{a.name}</b> <span className="mu sm">deleted {ago(a.deleted)} from {a.server}</span></span>
           <button className="btn sm" onClick={() => attempt(async () => watch((await post<Job>(`/apps/${a.id}/restore`)).id))}>Restore</button></div>
@@ -118,15 +122,18 @@ export function NewApp() {
   const { data: cf } = useData<Zones>('/cloudflare')
   const [f, set] = useState({ name: '', product: q.get('product') ?? '', server: q.get('server') ?? '', environment: (q.get('env') ?? 'production') as Env, database: '', host: '', title: '', user: '', email: '', password: '' })
   const [spec, setSpec] = useState(blank.node)
+  const [pm2, setPM2] = useState<PM2App | null>(null)
+  const [importing, setImporting] = useState(false)
   const act = useAction()
-  const { watch } = useShell()
+  const { watch, attempt } = useShell()
   if (!products || !servers) return <Loading error={error} />
   const usable = servers.some((s) => s.enrolled && !s.destroyed && s.hello.mode !== 'watch')
   if (!products.length || !usable)
     return <><h1>New app</h1><section className="pn empty"><span>An app needs a server the panel may change, and a product to belong to.</span><div className="row">{!usable && <Link className="btn pri" href="/servers/new">Attach a server</Link>}{!products.length && <Link className="btn pri" href="/products/new">Add a product</Link>}</div></section></>
   const wp = spec.kind === 'wordpress'
   const manual = !!cf && !cf.connected
-  const pick = (kind: Kind) => { setSpec(blank[kind]); set({ ...f, database: kind === 'wordpress' ? 'local' : '' }) }
+  const vars = pm2 ? (f.environment === 'staging' ? pm2.staging : pm2.env) : {}
+  const pick = (kind: Kind) => { setPM2(null); setSpec(blank[kind]); set({ ...f, database: kind === 'wordpress' ? 'local' : '' }) }
   return (
     <>
       <div className="col tight"><Link href="/apps" className="sm">← Apps</Link><h1>New app</h1></div>
@@ -138,6 +145,10 @@ export function NewApp() {
             domain: f.host ? { host: f.host, kind: 'app', dns: manual ? 'manual' : 'auto', noIndex: f.environment === 'staging' } : undefined,
             wordpress: wp ? { title: f.title, user: f.user, email: f.email, password: f.password } : undefined,
           })
+          if (Object.keys(vars).length) {
+            const secret = /KEY|SECRET|TOKEN|PASS|PWD|DSN|_URL$|CREDENTIAL/i
+            await attempt(() => api('PUT', '/env', { product: +f.product, app: r.id, env: f.environment, apply: false, set: Object.entries(vars).map(([key, value]) => ({ key, value, secret: secret.test(key) })), unset: [] }), `${Object.keys(vars).length} env vars imported.`)
+          }
           go(`/apps/${r.id}`); watch(r.job.id)
         })
       }}>
@@ -148,6 +159,8 @@ export function NewApp() {
           <Field label="Environment"><select className="inp" value={f.environment} onChange={(e) => set({ ...f, environment: e.target.value as Env })}><option value="production">Production</option><option value="staging">Staging</option></select></Field>
           <ServerSelect servers={servers} value={f.server} set={(server) => set({ ...f, server })} />
         </div>
+        {isNode(spec) && <div className="row"><button type="button" className="btn sm" onClick={() => setImporting(true)}>Import from a PM2 file</button>{pm2 && <span className="mu sm">Filled in from {pm2.name}, with {Object.keys(vars).length} env vars to be saved</span>}</div>}
+        {!!pm2?.notes.length && <div className="note wa col tight">{pm2.notes.map((n) => <span key={n}>{n}</span>)}</div>}
         <SpecFields s={spec} set={setSpec} />
         <div className="fields">
           <Field label="Domain" hint={manual ? "Cloudflare isn't connected, so you set the DNS record yourself and the site has no HTTPS." : wp ? 'Must be in Cloudflare. It gets a DNS record and a certificate.' : 'Optional. It gets a DNS record and a certificate.'}><input className="inp mono" required={wp} value={f.host} onChange={(e) => set({ ...f, host: e.target.value })} placeholder="app.example.com" /></Field>
@@ -162,7 +175,24 @@ export function NewApp() {
         <Err text={act.error} />
         <div><button className="btn pri" disabled={act.busy}>Create app</button></div>
       </form>
+      {importing && <PM2Import onClose={() => setImporting(false)} onPick={(a) => { setPM2(a); setSpec({ ...spec, start: a.start, memoryMB: a.memoryMB }); set({ ...f, name: a.name || f.name }); setImporting(false) }} />}
     </>
+  )
+}
+
+function PM2Import({ onClose, onPick }: { onClose: () => void; onPick: (a: PM2App) => void }) {
+  const [text, setText] = useState('')
+  const [apps, setApps] = useState<PM2App[] | null>(null)
+  const act = useAction()
+  const read = (t: string) => act.run(async () => { const l = readPM2(t); if (l.length === 1) onPick(l[0]); else setApps(l) })
+  return (
+    <Modal title="Import from a PM2 file" onClose={onClose} wide>
+      {apps ? <><span className="mu">There are {apps.length} apps in it. Pick the one to add now.</span>{apps.map((a, i) => <div key={i} className="row between"><span className="grow wrap"><b>{a.name}</b><div className="mono mu">{a.start}</div></span><button className="btn sm" onClick={() => onPick(a)}>Use this one</button></div>)}</> : <form className="col" onSubmit={(e) => { e.preventDefault(); read(text) }}>
+        <Field label="Contents of ecosystem.config.js" hint="It is only read in this browser, never run. Values that are worked out by code are left out, and you'll see which."><textarea className="inp" rows={14} required autoFocus spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} placeholder={"module.exports = {\n  apps: [{ name: 'api', script: 'dist/server.js', env: { NODE_ENV: 'production' } }]\n}"} /></Field>
+        <Field label="Or choose the file"><input className="inp" type="file" accept=".js,.cjs,.mjs,.json" onChange={(e) => e.target.files?.[0]?.text().then(setText)} /></Field>
+        <Err text={act.error} /><div><button className="btn pri" disabled={!text.trim()}>Read it</button></div>
+      </form>}
+    </Modal>
   )
 }
 
@@ -175,7 +205,7 @@ export function AppPage({ id, tab }: { id: number; tab: string }) {
   const job = (path: string, body = {}) => attempt(async () => watch((await post<Job>(`/apps/${id}/${path}`, body)).id))
   const deploying = a.last?.status === 'running'
   const node = isNode(a.spec), flat = direct(a.spec)
-  const tabs = [['', flat ? 'Overview' : 'Deploys'], ['domains', 'Domains'], ['env', 'Env vars'], ['files', 'Files'], ['backups', 'Backups'], ['logs', 'Live logs'], ['settings', 'Settings']]
+  const tabs = [['', flat ? 'Overview' : 'Deploys'], ['domains', 'Domains'], ['env', 'Env vars'], ['files', 'Files'], ...(a.spec.kind === 'static' ? [] : [['data', 'Database']]), ['backups', 'Backups'], ['logs', 'Live logs'], ['settings', 'Settings']]
   const state: Record<string, ['ok' | 'wa' | 'er' | '', string]> = { running: ['ok', 'Running'], failed: ['er', 'Crashing'], stopped: ['wa', 'Stopped'], new: ['', flat ? 'Not set up yet' : 'Not deployed yet'] }
   const [tone, word] = st ? state[st.state] ?? ['', st.state] : ['wa', 'State unknown'] as const
   return (
@@ -183,7 +213,7 @@ export function AppPage({ id, tab }: { id: number; tab: string }) {
       <div className="row between">
         <div className="col tight">
           <Link href={`/products/${a.productId}`} className="sm">← {a.product}</Link>
-          <div className="row"><h1>{a.name}</h1><span className="chip"><span className={`dot ${tone}`} />{word}</span><span className="chip">{a.environment}</span>{a.protected && <span className="chip"><Icon name="shield" size={12} />Protected</span>}</div>
+          <div className="row"><h1>{a.name}</h1><span className="chip"><span className={`dot ${tone}`} />{word}</span><span className="chip">{a.environment}</span>{a.protected && <span className="chip"><Icon name="shield" size={12} />Protected</span>}<Tags kind="app" id={id} tags={a.tags} onSaved={reload} /></div>
           <div className="mono mu wrap"><Link href={`/servers/${a.serverId}`}>{a.server}</Link>{st?.port ? ` · 127.0.0.1:${st.port}` : ''} · {node && st?.node ? `Node ${st.node}` : kindWord(a.spec)}{st?.memory ? ` · ${bytes(st.memory)}${node ? ` of ${a.spec.memoryMB} MB` : ''}` : ''}{st?.restarts ? ` · ${st.restarts} crashes` : ''}</div>
         </div>
         <div className="row">
@@ -195,7 +225,8 @@ export function AppPage({ id, tab }: { id: number; tab: string }) {
       {!a.deployKey && !a.live && <div className="note wa row between"><span>The server hasn't prepared this app yet.</span><button className="btn sm" onClick={() => job('provision')}>Try again</button></div>}
       {a.envPending && <div className="note wa row between"><span>Env var changes are saved but not running yet.</span><button className="btn sm" onClick={() => job('restart')}>Apply now</button></div>}
       <nav className="tabs" aria-label="App sections">{tabs.map(([k, l]) => <Link key={k} href={`/apps/${id}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
-      {tab === '' && flat && <><DomainList app={a} /><Database app={a} /></>}
+      {tab === '' && flat && <DomainList app={a} />}
+      {tab === 'data' && <Database app={a} />}
       {tab === 'domains' && <DomainList app={a} />}
       {tab === 'backups' && <BackupsPage app={a} />}
       {tab === '' && !flat && <>
@@ -221,7 +252,6 @@ export function AppPage({ id, tab }: { id: number; tab: string }) {
       {tab === 'files' && <Files app={a} />}
       {tab === 'settings' && <>
         <Settings app={a} onSaved={reload} />
-        {a.spec.kind !== 'static' && <Database app={a} />}
         {!flat && a.deployKey && <DeployKey text={a.deployKey} />}
         <Panel title="Danger zone"><div className="pad row between">
           <span className="grow mu" style={{ minWidth: 220 }}>{a.protected ? "Protected apps can't be deleted until the protection is removed." : 'A deleted app stops at once and stays in the trash for 7 days.'}</span>
@@ -242,12 +272,15 @@ function Database({ app }: { app: App }) {
   const { data, error, reload } = useData<AppDatabase[]>(`/databases?app=${app.id}`, ['job'])
   const { data: dos } = useData<DO>('/do')
   const [pick, setPick] = useState('local')
-  return (
+  const { user } = useShell()
+  return (<>
     <Panel title="Database">
       {!data ? <Loading error={error} retry={reload} /> : data.length ? data.map((d) => (
         <div className="line" key={d.id} style={{ alignItems: 'center' }}><span className="grow wrap"><b>{d.name}</b><div className="mu sm">{d.cluster ? `${d.engine === 'pg' ? 'PostgreSQL' : 'MySQL'} on the cluster ${d.clusterName}, with TLS` : 'MariaDB on the server'} · login in the env vars</div></span><button className="btn sm dan" onClick={() => destroy('database.remove', String(d.id), reload)}>Remove…</button></div>
       )) : app.spec.kind === 'static' ? <div className="empty">A static site has no database.</div> : <div className="pad row" style={{ alignItems: 'flex-end' }}><div style={{ width: 320, maxWidth: '100%' }}><DatabaseSelect value={pick} set={setPick} clusters={dos} mysql={false} need /></div><button className="btn" onClick={() => attempt(async () => watch((await post<Job>(`/apps/${app.id}/database`, { cluster: pick === 'local' ? '' : pick })).id))}>Add database</button></div>}
     </Panel>
+    {(user.role === 'owner' || user.role === 'admin') && data?.map((d) => <Browser key={d.id} db={d} />)}
+  </>
   )
 }
 

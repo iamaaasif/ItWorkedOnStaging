@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -19,6 +21,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
+	_ "modernc.org/sqlite"
 )
 
 const (
@@ -70,12 +75,43 @@ type doCloud struct {
 	log      []string
 }
 
+var webApp = map[string]any{"id": "web-1", "spec": map[string]any{"name": "shop-web", "services": []any{map[string]any{"name": "api", "instance_size_slug": "apps-s-1vcpu-1gb", "instance_count": 2}}, "databases": []any{map[string]any{"name": "db", "cluster_name": "my-1", "engine": "MYSQL"}}},
+	"live_url": "https://shop.example.test", "region": map[string]any{"slug": "sgp"}, "active_deployment": map[string]any{"id": "dep-1", "phase": "ACTIVE", "cause": "manual", "created_at": "2026-12-20T10:00:00Z"}}
+
 func droplet(id int, name, ip string) map[string]any {
 	return map[string]any{"id": id, "name": name, "status": "active", "vpc_uuid": "v1", "region": map[string]any{"slug": "sgp1"}, "size": map[string]any{"price_monthly": 6},
 		"networks": map[string]any{"v4": []any{map[string]any{"ip_address": ip, "type": "public"}}}}
 }
 
 func (d *doCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/live/") { // log and console, at addresses with their own token
+		if r.Header.Get("Authorization") != "" || r.URL.Query().Get("token") != "live-token" {
+			d.t.Error("wrong login on a live address")
+		}
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		say := func(s string) {
+			b, _ := json.Marshal(map[string]string{"data": s})
+			_ = ws.Write(r.Context(), websocket.MessageText, b)
+		}
+		if r.URL.Path == "/live/log" {
+			say("first li")
+			say("ne\nsecond line\nunfinished")
+			_ = ws.Close(websocket.StatusNormalClosure, "")
+			return
+		}
+		say("$ ")
+		for {
+			_, b, err := ws.Read(r.Context())
+			if err != nil {
+				return
+			}
+			say(string(b))
+		}
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var body map[string]any
@@ -91,7 +127,24 @@ func (d *doCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name, _ := body["name"].(string)
 	switch p := r.Method + " " + r.URL.Path; p {
 	case "GET /v2/apps":
-		out = map[string]any{"apps": []any{}}
+		out = map[string]any{"apps": []any{webApp}}
+	case "GET /v2/apps/web-1":
+		out = map[string]any{"app": webApp}
+	case "GET /v2/apps/web-1/deployments":
+		out = map[string]any{"deployments": []any{webApp["active_deployment"]}}
+	case "GET /v2/apps/web-1/health":
+		out = map[string]any{"app_health": map[string]any{"components": []any{map[string]any{"name": "api", "cpu_usage_percent": 12.5, "memory_usage_percent": 40, "replicas_desired": 2, "replicas_ready": 2, "state": "HEALTHY"}}}}
+	case "GET /v2/apps/web-1/deployments/dep-1/logs":
+		if r.URL.Query().Get("follow") != "true" {
+			d.t.Error("follow wasn't asked for")
+		}
+		out = map[string]any{"live_url": "http://" + r.Host + "/live/log?token=live-token"}
+	case "GET /v2/apps/web-1/components/api/exec":
+		out = map[string]any{"url": "ws://" + r.Host + "/live/console?token=live-token"}
+	case "GET /v2/databases/my-1/backups":
+		out = map[string]any{"backups": []any{map[string]any{"created_at": "2026-12-21T03:00:00Z", "size_gigabytes": 0.4}}}
+	case "GET /v2/droplets/7/backups":
+		out = map[string]any{"backups": []any{map[string]any{"id": 77, "name": "weekly", "size_gigabytes": 3, "created_at": "2026-12-20T00:00:00Z"}}}
 	case "GET /v2/databases":
 		out = map[string]any{"databases": []any{cluster("my-1", "mysql", 3306), cluster("pg-1", "pg", 5432)}}
 	case "GET /v2/databases/my-1":
@@ -151,6 +204,19 @@ func (d *doCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out = map[string]any{"message": "not found: " + p}
 	}
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// sql changes the panel's database behind its back.
+func (e *env) sql(t *testing.T, q string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(e.data, "panel.db")+"?_pragma=busy_timeout(5000)")
+	if err == nil {
+		_, err = db.Exec(q)
+		db.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *env) list(path string) (l []map[string]any) {
@@ -328,6 +394,167 @@ func TestMVP(t *testing.T) {
 	}
 	do.mu.Unlock()
 
+	// --- looking into databases: MariaDB here, MySQL and PostgreSQL in clusters
+	appID := func(name string) string {
+		for _, x := range e.list("/api/apps") {
+			if x["name"] == name {
+				return num(x["id"])
+			}
+		}
+		t.Fatalf("no app %s", name)
+		return ""
+	}
+	dbID := map[string]string{}
+	for _, x := range e.list("/api/databases") {
+		dbID[x["app"].(string)] = num(x["id"])
+	}
+	for app, make := range map[string]string{"blog": "", "orders": "CREATE TABLE things (id INT PRIMARY KEY, name VARCHAR(20))", "stats": "CREATE TABLE things (id INT PRIMARY KEY, name TEXT)"} {
+		base := "/api/databases/" + dbID[app]
+		if app == "blog" {
+			if l := e.list(base + "/tables"); len(l) < 10 {
+				t.Fatalf("tables of blog: %v", l)
+			}
+			if r := e.ok("GET", base+"/rows?table=wp_options&column=option_name&find=blogname", nil); len(r["rows"].([]any)) != 1 {
+				t.Fatalf("rows: %v", r)
+			}
+			continue
+		}
+		e.mustJob(e.confirm("database.sql", dbID[app]+":"+make)["job"])
+		log := e.mustJob(e.confirm("database.sql", dbID[app]+":INSERT INTO things VALUES (1,'one'),(2,'two')")["job"])
+		if !strings.Contains(log, "Rows changed: 2") || !strings.Contains(log, `"step":"Upload"`) {
+			t.Fatalf("change without a backup or a count:\n%s", log)
+		}
+		r := e.ok("GET", base+"/rows?table=things&sort=id&desc=1", nil)
+		if b, _ := json.Marshal(r["rows"]); string(b) != `[["2","two"],["1","one"]]` {
+			t.Fatalf("%s: %s", app, b)
+		}
+		if key := r["schema"].([]any)[0].(map[string]any)["key"]; key != true {
+			t.Errorf("%s: the key isn't shown: %v", app, r["schema"])
+		}
+		e.refused("POST", base+"/query", map[string]string{"sql": "DELETE FROM things"}, "only read")
+		e.refused("POST", base+"/query", map[string]string{"sql": "WITH x AS (SELECT 1) DELETE FROM things"}, "")
+		e.refused("POST", base+"/query", map[string]string{"sql": "SELECT 1; DELETE FROM things"}, "")
+		if app == "stats" {
+			e.refused("POST", base+"/query", map[string]string{"sql": "WITH x AS (DELETE FROM things RETURNING *) SELECT * FROM x"}, "read-only")
+			e.refused("POST", base+"/query", map[string]string{"sql": "EXPLAIN ANALYZE DELETE FROM things"}, "read-only")
+		}
+		// Dangerous statements say what goes, and are refused on a protected app.
+		look := func(sql string) (typed, goes, block string) {
+			pv := e.ok("POST", "/api/confirm", map[string]string{"kind": "database.sql", "target": dbID[app] + ":" + sql})["preview"].(map[string]any)
+			return fmt.Sprint(pv["type"]), fmt.Sprint(pv["goes"]), fmt.Sprint(pv["block"])
+		}
+		e.refused("POST", "/api/confirm", map[string]string{"kind": "database.sql", "target": dbID[app] + ":DROP DATABASE x"}, "can't be run here")
+		e.refused("POST", "/api/confirm", map[string]string{"kind": "database.sql", "target": dbID[app] + ":DELETE FROM things; DROP TABLE things"}, "one statement")
+		protected := e.ok("GET", "/api/apps/"+appID(app), nil)["app"].(map[string]any)["protected"] == true
+		if !protected {
+			e.ok("POST", "/api/apps/"+appID(app)+"/protect", nil)
+		}
+		for _, sql := range []string{"DROP TABLE things", "TRUNCATE things", "DELETE FROM things WHERE id=1", "UPDATE things SET name='x'", "WITH x AS (SELECT 1) DELETE FROM things"} {
+			if _, _, block := look(sql); !strings.Contains(block, "is protected") {
+				t.Errorf("%s on a protected app: %q", sql, block)
+			}
+		}
+		e.confirm("app.unprotect", appID(app))
+		for sql, want := range map[string][2]string{
+			"DROP TABLE things":                      {"DROP things", "The table things and its 2 rows"},
+			"TRUNCATE things":                        {"TRUNCATE things", "ALL rows of things, 2 now"},
+			"DELETE FROM things WHERE id=1":          {"DELETE things", "1 row of things"},
+			"DELETE FROM things WHERE 1=1":           {"DELETE things", "ALL rows of things, 2 now"},
+			"UPDATE things SET name='x' WHERE id>50": {"UPDATE things", "No rows of things"},
+		} {
+			if typed, goes, block := look(sql); typed != want[0] || !strings.Contains(goes, want[1]) || block != "" {
+				t.Errorf("%s: %q %q %q", sql, typed, goes, block)
+			}
+		}
+		e.mustJob(e.confirm("database.sql", dbID[app]+":INSERT INTO things VALUES (3,'three')")["job"])
+		if log := e.mustJob(e.confirm("database.sql", dbID[app]+":DELETE FROM things WHERE id=3")["job"]); !strings.Contains(log, "Rows changed: 1") {
+			t.Errorf("delete:\n%s", log)
+		}
+		if protected {
+			e.ok("POST", "/api/apps/"+appID(app)+"/protect", nil)
+		}
+		if r := e.ok("POST", base+"/query", map[string]string{"sql": "SELECT count(*) AS n FROM things"}); fmt.Sprint(r["rows"]) != "[[2]]" {
+			t.Fatalf("%s: %v", app, r)
+		}
+	}
+
+	// --- App Platform and what DigitalOcean backs up itself
+	eventually(t, "the health of the app", func() bool {
+		b, _ := json.Marshal(e.ok("GET", "/api/do/apps/web-1", nil))
+		return strings.Contains(string(b), `"state":"HEALTHY"`) && strings.Contains(string(b), "apps-s-1vcpu-1gb")
+	})
+	if b, _ := json.Marshal(e.ok("GET", "/api/do", nil)); !strings.Contains(string(b), `"cluster_name":"my-1"`) || !strings.Contains(string(b), "HEALTHY") || strings.Contains(string(b), "admin-pass") {
+		t.Fatalf("list: %s", b)
+	}
+	if _, b := e.req("GET", "/api/do/apps/web-1/follow?type=RUN&deployment=dep-1", nil); !strings.Contains(string(b), `{"line":"first line"}`) || !strings.Contains(string(b), `{"line":"second line"}`) || !strings.Contains(string(b), `{"line":"unfinished"}`) || !strings.Contains(string(b), "event: end") {
+		t.Fatalf("live log: %s", b)
+	}
+	consoleURL := e.base + "/api/do/apps/web-1/console?component=api"
+	open := func(origin string) (*websocket.Conn, error) {
+		h := http.Header{"Cookie": {e.cookie}}
+		if origin != "" {
+			h.Set("Origin", origin)
+		}
+		c, _, err := websocket.Dial(t.Context(), consoleURL, &websocket.DialOptions{HTTPHeader: h})
+		return c, err
+	}
+	e.sql(t, "UPDATE sessions SET elevated_until=0")
+	if _, err := open(""); err == nil {
+		t.Fatal("a console without a 2FA code")
+	}
+	e.ok("POST", "/api/elevate", map[string]string{"code": e.code()})
+	if _, err := open("https://evil.example"); err == nil {
+		t.Fatal("another site can open a console")
+	}
+	ws, err := open(e.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heard := ""
+	_ = ws.Write(t.Context(), websocket.MessageText, []byte(`{"op":"evil","data":"x"}`))
+	_ = ws.Write(t.Context(), websocket.MessageText, []byte(`{"op":"resize","width":90,"height":30}`))
+	_ = ws.Write(t.Context(), websocket.MessageText, []byte(`{"op":"stdin","data":"ls\r"}`))
+	for !strings.Contains(heard, `"ls\r"`) {
+		_, b, err := ws.Read(t.Context())
+		if err != nil {
+			t.Fatalf("console: %v after %q", err, heard)
+		}
+		heard += string(b)
+	}
+	if !strings.HasPrefix(heard, "$ ") || !strings.Contains(heard, `"width":90`) || strings.Contains(heard, "evil") {
+		t.Fatalf("console: %q", heard)
+	}
+	_ = ws.Close(websocket.StatusNormalClosure, "")
+	if r := e.ok("GET", "/api/do/databases/my-1", nil); len(r["backups"].([]any)) != 1 {
+		t.Fatalf("cluster backups: %v", r)
+	}
+	if l := e.list("/api/servers/" + sid + "/snapshots"); len(l) != 1 || l[0]["backup"] != true || l[0]["id"] != "77" {
+		t.Fatalf("droplet backups: %v", l)
+	}
+	e.ok("POST", "/api/products/"+num(pid)+"/links", map[string]any{"environment": "staging", "kind": "platform", "ref": "web-1", "on": true})
+	e.ok("PUT", "/api/tags", map[string]any{"kind": "app", "ref": blog, "tags": []string{"demo"}})
+
+	// --- a big file arrives in pieces, one of them twice
+	big := bytes.Repeat([]byte("0123456789abcdef"), 5<<20/16)
+	up := "/api/apps/" + blog + "/upload?path=shared/public/big.bin&upload=0123456789abcdef01234567"
+	e.ok("POST", up+"&offset=0&more=1", big)
+	e.ok("POST", up+"&offset=5242880&more=1", big)
+	e.ok("POST", up+"&offset=5242880&more=1", big)
+	e.ok("POST", up+"&offset=10485760", big[:100])
+	if n := in(t, boxA, "stat -c %s /srv/iwos/apps/blog/shared/public/big.bin; rm /srv/iwos/apps/blog/shared/public/big.bin"); n != "10485860" {
+		t.Fatalf("upload: %s bytes", n)
+	}
+
+	// --- the settings of the server
+	e.mustJob(e.ok("POST", "/api/backups/run", map[string]any{"kind": "server", "serverId": sid, "storeId": storeID}))
+	for _, x := range e.ok("GET", "/api/backups", nil)["points"].([]any) {
+		if x := x.(map[string]any); x["kind"] == "server" {
+			if code, b := e.req("GET", "/api/backups/"+num(x["id"])+"/download?part=files", nil); code != 200 || !bytes.Contains(b, []byte("etc/nginx/nginx.conf")) || x["name"] != "Settings of box-a" {
+				t.Fatalf("settings download: %d %v", code, x["name"])
+			}
+		}
+	}
+
 	// --- backups: plan, run, damage, restore, copy, download
 	e.ok("PUT", "/api/backups/plan", map[string]any{"kind": "app", "appId": made["id"], "storeId": storeID, "every": "daily", "atHour": 3, "keep": map[string]int{"last": 3, "daily": 7}})
 	wp := func(box, app, args string) string {
@@ -461,7 +688,8 @@ X`)
 	}
 	e.confirm("server.unprotect", sid)
 	log := e.mustJob(e.confirm("droplet.destroy", sid)["job"])
-	if strings.Count(log, `"step":"Upload","line":"","done":true`) != 5 { // four apps and the mail
+	// four apps and the mail, and the server's settings
+	if strings.Count(log, `"step":"Upload","line":"","done":true`) != 5 || strings.Count(log, `"step":"Server settings","line":"","done":true`) != 1 {
 		t.Errorf("not everything was backed up first:\n%s", log)
 	}
 	do.mu.Lock()

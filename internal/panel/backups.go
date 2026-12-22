@@ -208,7 +208,7 @@ func (p *Panel) handleStoreKey(w http.ResponseWriter, r *http.Request, s *sessio
 
 type Plan struct {
 	ID       int64     `json:"id"`
-	Kind     string    `json:"kind"` // app, mail or panel
+	Kind     string    `json:"kind"` // app, mail, server or panel
 	AppID    int64     `json:"appId"`
 	ServerID string    `json:"serverId"`
 	Name     string    `json:"name"`
@@ -231,7 +231,7 @@ func (p *Panel) plans(ctx context.Context, where string, args ...any) ([]Plan, e
 			return err
 		}
 		return json.Unmarshal([]byte(keep), &v.Keep)
-	}, `SELECT p.id,p.kind,p.app_id,p.server_id,CASE p.kind WHEN 'app' THEN coalesce(a.name,'') WHEN 'mail' THEN coalesce(s.name,'') ELSE 'This panel' END,
+	}, `SELECT p.id,p.kind,p.app_id,p.server_id,CASE p.kind WHEN 'app' THEN coalesce(a.name,'') WHEN 'mail' THEN coalesce(s.name,'') WHEN 'server' THEN coalesce(s.name,'') ELSE 'This panel' END,
 		p.store_id,t.name,p.every,p.at_hour,p.keep,p.paused,p.next_at,p.last_at,p.last_ok,p.last_error
 		FROM plans p JOIN stores t ON t.id=p.store_id LEFT JOIN apps a ON a.id=p.app_id AND p.kind='app' LEFT JOIN servers s ON s.id=p.server_id
 		WHERE `+where+` AND coalesce(a.deleted_at,0)=0 ORDER BY 5`, args...)
@@ -275,6 +275,15 @@ func (p *Panel) handlePlanSave(w http.ResponseWriter, r *http.Request, s *sessio
 			return err
 		}
 		name, in.AppID = "Mail on "+sv.Name, 0
+	case "server":
+		sv, err := p.server(r.Context(), in.ServerID)
+		if err != nil {
+			return err
+		}
+		if err := p.manageable(sv); err != nil {
+			return err
+		}
+		name, in.AppID = "Settings of "+sv.Name, 0
 	case "panel":
 		in.AppID, in.ServerID = 0, ""
 	default:
@@ -333,6 +342,8 @@ func (p *Panel) startBackup(ctx context.Context, v Plan, who string) (*Job, erro
 			return nil, err
 		}
 		server, title = a.ServerID, "Back up "+a.Name
+	case "server":
+		title = "Back up the settings of " + v.Name
 	case "panel":
 		title = "Back up this panel"
 	}
@@ -375,9 +386,12 @@ func (p *Panel) handleBackupNow(w http.ResponseWriter, r *http.Request, s *sessi
 		if err := p.busy(r.Context(), v.AppID); err != nil {
 			return err
 		}
-	case "mail":
+	case "mail", "server":
 		sv, err := p.server(r.Context(), v.ServerID)
 		if err != nil {
+			return err
+		}
+		if err := p.manageable(sv); err != nil {
 			return err
 		}
 		v.Name = sv.Name
@@ -550,6 +564,20 @@ func (p *Panel) backup(ctx context.Context, kind string, app int64, server strin
 			d.Boxes = append(d.Boxes, b.Address)
 		}
 		if err := p.call(ctx, server, wire.OpMailBackup, wire.MailBackup{Repo: st.repo(folder), Keep: keep}, &res, progress(out)); err != nil {
+			return err
+		}
+	case "server":
+		sv, err := p.server(ctx, server)
+		if err != nil {
+			return err
+		}
+		name, folder = "Settings of "+sv.Name, "config-"+server
+		done, err := p.turn(ctx, server)
+		if err != nil {
+			return err
+		}
+		defer done()
+		if err := p.call(ctx, server, wire.OpConfigBackup, wire.ConfigBackup{Repo: st.repo(folder), Keep: keep}, &res, progress(out)); err != nil {
 			return err
 		}
 	case "panel":
@@ -944,10 +972,15 @@ func (p *Panel) handleBackupDownload(w http.ResponseWriter, r *http.Request, s *
 	}
 	part := r.URL.Query().Get("part")
 	name := fmt.Sprintf("%s-%s", pt.Name, time.Unix(pt.At, 0).UTC().Format("2006-01-02-1504"))
-	if pt.Kind != "app" {
-		return userErr(400, "Only backups of apps can be downloaded.")
+	req := wire.BackupDump{SnapshotRef: wire.SnapshotRef{Repo: st.repo(pt.folder), Snapshot: pt.Snapshot}}
+	switch {
+	case pt.Kind == "app":
+		req.App = pt.Detail.Spec.Name
+	case pt.Kind != "server":
+		return userErr(400, "Only backups of apps and of server settings can be downloaded.")
+	case !s.canDestroy():
+		return userErr(http.StatusForbidden, "Only owners and admins can do this. A server's settings hold its keys.")
 	}
-	req := wire.BackupDump{SnapshotRef: wire.SnapshotRef{Repo: st.repo(pt.folder), Snapshot: pt.Snapshot}, App: pt.Detail.Spec.Name}
 	if part == "files" {
 		name += ".zip"
 	} else {

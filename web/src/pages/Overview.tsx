@@ -15,7 +15,7 @@ export function ServerTable({ servers }: { servers: Server[] }) {
             const m = s.online ? s.metrics : null
             return (
               <tr key={s.id}>
-                <td><Tone level={serverTone(s)}><span className="col tight" style={{ gap: 0 }}><Link href={`/servers/${s.id}`}><b>{s.name}</b></Link><span className="mono mu">{s.enrolled ? s.ip : 'Not attached yet'}</span></span></Tone></td>
+                <td><Tone level={serverTone(s)}><span className="col tight" style={{ gap: 0 }}><Link href={`/servers/${s.id}`}><b>{s.name}</b></Link><span className="mono mu">{s.enrolled ? s.ip : 'Not attached yet'}</span>{s.tags.length > 0 && <span className="row" style={{ gap: 4, marginTop: 3 }}>{s.tags.map((t) => <span key={t} className="chip">{t}</span>)}</span>}</span></Tone></td>
                 <td className="sm">{s.hello.cpus ? <>{s.droplet?.region.slug.toUpperCase() ?? s.hello.os}<div className="mono mu">{bytes(s.hello.memTotal)} · {s.hello.cpus} vCPU</div></> : ''}</td>
                 {m ? <>
                   <td><Meter value={Math.round(m.cpu)} /></td><td><Meter value={pct(m.memUsed, m.memTotal)} /></td><td><Meter value={pct(m.diskUsed, m.diskTotal)} warn={85} bad={95} /></td>

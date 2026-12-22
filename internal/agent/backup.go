@@ -280,16 +280,75 @@ func (a *Agent) restoreBackup(ctx context.Context, r wire.Restore, emit func(any
 	return info, nil
 }
 
+// configPaths are the settings worth having when a server must be set up again.
+// They hold keys and passwords, which is fine: backups are encrypted.
+var configPaths = []string{
+	"/etc/nginx", "/etc/php", "/etc/mysql", "/etc/redis", "/etc/ssh", "/etc/ufw", "/etc/fail2ban", "/etc/letsencrypt",
+	"/etc/postfix", "/etc/dovecot", "/etc/rspamd", "/etc/apache2", "/etc/postgresql", "/etc/systemd/system", "/etc/apt",
+	"/etc/cron.d", "/etc/cron.daily", "/etc/crontab", "/var/spool/cron", "/etc/sysctl.conf", "/etc/sysctl.d", "/etc/logrotate.d", "/etc/netplan",
+	"/etc/fstab", "/etc/hosts", "/etc/hostname", "/etc/timezone", "/etc/passwd", "/etc/group", "/etc/sudoers", "/etc/sudoers.d", "/root/.ssh/authorized_keys",
+}
+
+func (a *Agent) backupConfig(ctx context.Context, b wire.ConfigBackup, emit func(any) error) (*wire.BackupResult, error) {
+	rs, err := a.restic(ctx, b.Repo)
+	if err != nil {
+		return nil, err
+	}
+	res := &wire.BackupResult{}
+	if err := timed(emit, "Server settings", func(line func(string)) error {
+		if err := rs.Open(ctx); err != nil {
+			return err
+		}
+		dir := a.file("server-info")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		pkgs, err := run(ctx, "dpkg-query", "-W", "-f", "${Package} ${Version}\n")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "packages.txt"), []byte(pkgs), 0o600); err != nil {
+			return err
+		}
+		paths := []string{dir}
+		for _, p := range configPaths {
+			if exists(p) {
+				paths = append(paths, p)
+			}
+		}
+		snap, err := rs.Backup(ctx, "iwos", "config", paths, nil, line)
+		if err == nil {
+			res.New = *snap
+		}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return res, timed(emit, "Clear old backups", func(line func(string)) error {
+		left, err := rs.Prune(ctx, "config", b.Keep)
+		if err != nil {
+			line("Warning: " + err.Error())
+			return nil
+		}
+		res.Left = left
+		return nil
+	})
+}
+
 // dumpBackup streams one part of a snapshot to the panel, for downloading.
 func (a *Agent) dumpBackup(ctx context.Context, d wire.BackupDump, emit func(any) error) error {
-	if !wire.ValidSnapshot(d.Snapshot) || !wire.ValidName(d.App) || d.DB != "" && !dbName.MatchString(d.DB) {
+	if !wire.ValidSnapshot(d.Snapshot) || d.App != "" && !wire.ValidName(d.App) || d.DB != "" && !dbName.MatchString(d.DB) {
 		return errors.New("bad backup")
 	}
 	rs, err := a.restic(ctx, d.Repo)
 	if err != nil {
 		return err
 	}
-	args := []string{"dump", "--no-lock", "--archive", "zip", d.Snapshot + ":" + a.shared(d.App), "/"}
+	args := []string{"dump", "--no-lock", "--archive", "zip", d.Snapshot, "/"}
+	if d.App != "" {
+		args = []string{"dump", "--no-lock", "--archive", "zip", d.Snapshot + ":" + a.shared(d.App), "/"}
+	}
 	if d.DB != "" {
 		args = []string{"dump", "--no-lock", d.Snapshot, a.dumpDir(d.App) + "/" + d.DB + ".sql"}
 	}

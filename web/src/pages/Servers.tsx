@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ago, api, bytes, get, pct, post, span, useData, useLive, type App, type Metrics, type Server, type Service } from '../api'
-import { Copy, Err, Field, Icon, Link, Loading, Panel, Tone, useAction, useShell } from '../ui'
+import { Copy, Err, Field, Icon, Link, Loading, Panel, Tags, Tone, useAction, useFilter, useShell } from '../ui'
 import { AppTable } from './Apps'
 import { ServerTable, serverTone } from './Overview'
 import { CyberTab } from './CyberPanel'
@@ -9,11 +9,13 @@ import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
 export function Servers() {
   const { data, error, reload, setData } = useData<Server[]>('/servers', ['server'])
   useLive((t, d) => { if (t === 'metrics') setData((p) => p && p.map((s) => (s.id === d.id ? { ...s, metrics: d.metrics } : s))) })
+  const f = useFilter(data ?? [], (s) => `${s.ip} ${s.hello.hostname} ${s.hello.os}`)
   if (!data) return <Loading error={error} retry={reload} />
   return (
     <>
       <div className="row between"><h1>Servers</h1><Link className="btn pri" href="/servers/new"><Icon name="plus" size={14} />Attach server</Link></div>
-      <section className="pn">{data.length ? <ServerTable servers={data} /> : <div className="empty">No servers yet. Attach one with a single command.</div>}</section>
+      {f.bar}
+      <section className="pn">{data.length ? f.shown.length ? <ServerTable servers={f.shown} /> : <div className="empty">Nothing matches.</div> : <div className="empty">No servers yet. Attach one with a single command.</div>}</section>
     </>
   )
 }
@@ -76,7 +78,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
   if (!data) return <Loading error={error} retry={reload} />
   const s = data.server, m = s.online ? s.metrics : null, h = data.history
   const watching = s.hello.mode === 'watch'
-  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here'], ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots']] : [])]
+  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here'], ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
   const stat = (label: string, value: string, list: number[], max: number) => (
     <div className="pn stat">{label}<b style={{ fontSize: 20 }}>{value}</b><Spark list={list} max={max} /></div>
   )
@@ -85,7 +87,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
       <div className="row between">
         <div className="col tight">
           <Link href="/servers" className="sm">← Servers</Link>
-          <div className="row"><h1>{s.name}</h1><span className="chip"><span className={`dot ${serverTone(s)}`} />{!s.enrolled ? 'Not attached' : s.online ? 'Online' : 'Offline'}</span>{watching && <span className="chip wa">Watch-only</span>}{s.protected && <span className="chip"><Icon name="shield" size={12} />Protected</span>}</div>
+          <div className="row"><h1>{s.name}</h1><span className="chip"><span className={`dot ${serverTone(s)}`} />{!s.enrolled ? 'Not attached' : s.online ? 'Online' : 'Offline'}</span>{watching && <span className="chip wa">Watch-only</span>}{s.protected && <span className="chip"><Icon name="shield" size={12} />Protected</span>}<Tags kind="server" id={s.id} tags={s.tags} onSaved={reload} /></div>
           {s.enrolled && <div className="mono mu wrap">{s.ip} · {s.hello.os} · {bytes(s.hello.memTotal)} · {s.hello.cpus} vCPU · agent {s.hello.version}{m && ` · up ${span(m.uptime)}`}</div>}
         </div>
         {!watching && !s.destroyed && <div className="row"><Link className="btn pri" href={`/apps/new?server=${s.id}`}><Icon name="plus" size={14} />App</Link></div>}

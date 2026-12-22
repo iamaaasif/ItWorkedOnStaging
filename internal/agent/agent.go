@@ -42,6 +42,8 @@ type Agent struct {
 	Log       *slog.Logger
 	// Root is put in front of CyberPanel's paths. Only tests set it.
 	Root string
+	// ReleaseKey is the public half of the key that signs agents, in base64.
+	ReleaseKey string
 
 	locks  sync.Map
 	nodeMu sync.Mutex
@@ -403,6 +405,17 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 			return nil, a.grantDB(ctx, r, func(l string) { _ = emit(wire.Progress{Step: "Database", Line: l}) })
 		})
 
+	case wire.OpDBTables:
+		return into(body, func(r wire.Database) (any, error) { return a.dbTables(ctx, r) })
+	case wire.OpDBRows:
+		return into(body, func(r wire.DBRows) (any, error) { return a.dbRows(ctx, r) })
+	case wire.OpDBQuery:
+		return into(body, func(r wire.DBSQL) (any, error) { return a.dbQuery(ctx, r) })
+	case wire.OpDBChange:
+		return into(body, func(r wire.DBSQL) (any, error) { return a.dbChange(ctx, r) })
+
+	case wire.OpConfigBackup:
+		return into(body, func(r wire.ConfigBackup) (any, error) { return a.backupConfig(ctx, r, emit) })
 	case wire.OpBackupRun:
 		return into(body, func(r wire.BackupRun) (any, error) { return a.backup(ctx, r, emit) })
 	case wire.OpBackupRestore:

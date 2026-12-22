@@ -11,12 +11,12 @@ panel:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/iwos-panel ./cmd/iwos-panel
 
 agent:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/iwos-agent-linux-amd64 ./cmd/iwos-agent
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/iwos-agent-linux-arm64 ./cmd/iwos-agent
+	bash build-agent.sh '$(VERSION)'
 
 test:
 	go vet ./...
 	go test -race ./...
+	cd web && npm test
 
 # Starts a real Ubuntu 24.04 with systemd in Docker and drives the panel and
 # agent through it. Needs Docker and root.
@@ -35,7 +35,7 @@ helpers:
 	cd test/helpers && CGO_ENABLED=0 go build -o ../../bin/helpers .
 
 dev: agent
-	IWOS_AGENT_HOST=127.0.0.1 go run ./cmd/iwos-panel & cd web && npm run dev
+	IWOS_ALLOW=127.0.0.1 IWOS_AGENT_HOST=127.0.0.1 go run ./cmd/iwos-panel & cd web && npm run dev
 
 clean:
 	rm -rf bin

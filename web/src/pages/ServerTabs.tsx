@@ -44,7 +44,7 @@ function SecurityForm({ s, now, watching }: { s: Server; now: Security; watching
   const [also, setAlso] = useState(now.also?.join(', ') ?? '')
   const act = useAction()
   const up = (p: Partial<Security>) => set({ ...f, ...p })
-  const open = new Set([now.sshPort, ...(f.web === 'none' ? [] : [80, 443]), ...words(also).map(Number)])
+  const open = new Set([now.sshPort, f.sshPort, ...(f.web === 'none' ? [] : [80, 443]), ...words(also).map(Number)])
   const cut = (now.listening ?? []).filter((l) => !open.has(l.port) && !(now.firewall && now.rules?.some((r) => new RegExp(`\\b${l.port}\\b`).test(r))))
   return (
     <Panel title="Firewall and system" side={<Tone level={now.firewall ? 'ok' : 'wa'}>{now.firewall ? 'Firewall on' : 'Firewall off'}</Tone>}>
@@ -53,7 +53,7 @@ function SecurityForm({ s, now, watching }: { s: Server; now: Security; watching
           <Check on={f.firewall} set={(firewall) => up({ firewall })}>Firewall: close every port except the ones below</Check>
           {f.firewall && <>
             <div className="fields">
-              <Field label={`SSH (port ${now.sshPort}) from`} hint="One address or network per line. Empty means from anywhere."><textarea className="inp" rows={3} value={from} onChange={(e) => setFrom(e.target.value)} placeholder="203.0.113.4" /></Field>
+              <Field label={`SSH (port ${f.sshPort}) from`} hint="One address or network per line. Empty means from anywhere."><textarea className="inp" rows={3} value={from} onChange={(e) => setFrom(e.target.value)} placeholder="203.0.113.4" /></Field>
               <div className="col"><Field label="Web ports 80 and 443"><select className="inp" value={f.web} onChange={(e) => up({ web: e.target.value as Security['web'] })}><option value="all">Open to everyone</option><option value="cloudflare">Only from Cloudflare</option><option value="none">Closed</option></select></Field>
                 <Field label="Other open ports"><input className="inp mono" value={also} onChange={(e) => setAlso(e.target.value)} placeholder="8443, 5000" /></Field></div>
             </div>
@@ -61,6 +61,8 @@ function SecurityForm({ s, now, watching }: { s: Server; now: Security; watching
             {cut.length > 0 && <div className="note wa">These answer from outside now and would be closed: {cut.map((l) => `${l.port} (${l.program})`).join(', ')}. The mail ports stay open on a mail server from this panel.</div>}
             {!!now.rules?.length && <details><summary className="mu sm">The rules as they are now</summary><pre className="mono pre">{now.rules.join('\n')}</pre></details>}
           </>}
+          <Field label="SSH port" hint="The panel's agent doesn't use SSH, so it stays connected whatever you pick."><input className="inp mono" style={{ maxWidth: 120 }} type="number" min={1} max={65535} required value={f.sshPort} onChange={(e) => up({ sshPort: +e.target.value })} /></Field>
+          {f.sshPort !== now.sshPort && <div className="note wa">SSH moves from port {now.sshPort} to {f.sshPort}. If a DigitalOcean cloud firewall is in front of this server, open {f.sshPort} there first; the panel can't see it. Connect with <span className="mono">ssh -p {f.sshPort}</span> afterwards. If SSH doesn't answer on the new port, it stays on the old one.</div>}
           <Check on={f.sshKeysOnly} set={(sshKeysOnly) => up({ sshKeysOnly })} disabled={!now.hasKeys && !now.sshKeysOnly}>SSH with keys only, no passwords{!now.hasKeys && !now.sshKeysOnly && <span className="mu"> (add an SSH key on the server first)</span>}</Check>
           <Check on={f.autoUpdates} set={(autoUpdates) => up({ autoUpdates })}>Install security updates by themselves</Check>
           <div className="fields">
@@ -70,7 +72,7 @@ function SecurityForm({ s, now, watching }: { s: Server; now: Security; watching
             <Field label="Hostname"><input className="inp mono" value={f.hostname} onChange={(e) => up({ hostname: e.target.value })} /></Field>
           </div>
           <Err text={act.error} />
-          <div className="row"><button className="btn pri" disabled={act.busy}>Apply</button><span className="mu sm">If the agent can't reach the panel afterwards, the firewall and SSH settings go back by themselves.</span></div>
+          <div className="row"><button className="btn pri" disabled={act.busy}>Apply</button><span className="mu sm">The agent dials out, so it stays connected and you can change this back here.</span></div>
         </fieldset>
       </form>
     </Panel>
@@ -170,13 +172,13 @@ export function SurveyTab({ s }: { s: Server }) {
 
 export function SnapshotTab({ s }: { s: Server }) {
   const { attempt, watch, destroy } = useShell()
-  const { data, error, reload } = useData<{ id: string; name: string; created_at: string; size_gigabytes: number }[]>(`/servers/${s.id}/snapshots`, ['job'])
+  const { data, error, reload } = useData<{ id: string; name: string; created_at: string; size_gigabytes: number; backup: boolean }[]>(`/servers/${s.id}/snapshots`, ['job'])
   return (
-    <Panel title="Droplet snapshots" side={<button className="btn sm" onClick={() => attempt(async () => watch((await post<Job>(`/servers/${s.id}/snapshots`)).id))}><Icon name="plus" size={13} />Take a snapshot</button>}>
-      {!data ? <Loading error={error} retry={reload} /> : !data.length ? <div className="empty">No snapshots. DigitalOcean charges for each by its size.</div> : data.map((x) => (
-        <div className="line" key={x.id} style={{ alignItems: 'center' }}><span className="grow wrap"><b>{x.name}</b><div className="mu sm">{ago(x.created_at)} · {x.size_gigabytes} GB</div></span><button className="btn sm dan" onClick={() => destroy('droplet.restore', `${s.id}:${x.id}`)}>Go back to this…</button></div>
+    <Panel title="Droplet snapshots and backups" side={<button className="btn sm" onClick={() => attempt(async () => watch((await post<Job>(`/servers/${s.id}/snapshots`)).id))}><Icon name="plus" size={13} />Take a snapshot</button>}>
+      {!data ? <Loading error={error} retry={reload} /> : !data.length ? <div className="empty">No snapshots, and DigitalOcean's own backups are off or haven't run yet. DigitalOcean charges for each snapshot by its size.</div> : data.map((x) => (
+        <div className="line" key={x.id} style={{ alignItems: 'center' }}><span className="grow wrap"><b>{x.name}</b> {x.backup && <span className="chip">made by DigitalOcean</span>}<div className="mu sm">{ago(x.created_at)} · {x.size_gigabytes} GB</div></span><button className="btn sm dan" onClick={() => destroy('droplet.restore', `${s.id}:${x.id}`)}>Go back to this…</button></div>
       ))}
-      <p className="pad mu sm">A snapshot holds the whole disk. Going back to one replaces everything on the server. Snapshots are deleted in DigitalOcean.</p>
+      <p className="pad mu sm">Each holds the whole disk. Going back to one replaces everything on the server. Snapshots are deleted in DigitalOcean.</p>
     </Panel>
   )
 }

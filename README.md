@@ -4,21 +4,22 @@ An internal panel that manages many servers from one place. One Go binary serves
 
 ## What it does
 
-- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, restarts, droplet snapshots.
+- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, the SSH port, restarts. Droplet snapshots, and the backups DigitalOcean makes itself. Tags on servers and apps to filter by.
 - **Existing servers:** see [below](#servers-that-already-run-something).
-- **Apps:** Node.js, WordPress, PHP and static sites. Apps from Git build into releases, switch over without downtime and roll back to any of the last five. Each app runs as its own Linux user. Scheduled commands per app.
+- **Apps:** Node.js, WordPress, PHP and static sites. Apps from Git build into releases, switch over without downtime and roll back to any of the last five. Each app runs as its own Linux user. Scheduled commands per app. A PM2 ecosystem file can fill in a new Node.js app; it is read in the browser, never run.
 - **Domains:** the panel makes the Cloudflare record and a Let's Encrypt certificate, and renews it. Redirects, password protection, hiding from search engines, wildcard names. A record that exists already is never replaced without a confirmation.
-- **Databases:** MariaDB on the server, or a database and user of its own on a DigitalOcean managed MySQL or PostgreSQL cluster, over TLS. The login goes into the app's env vars.
-- **Backups:** files and databases, encrypted, to Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 service. Schedules and retention per app, restore over the live app or as a copy next to it, bring an app back after its server is gone, downloads as zip and SQL. The panel backs itself up too.
+- **Databases:** MariaDB on the server, or a database and user of its own on a DigitalOcean managed MySQL or PostgreSQL cluster, over TLS. The login goes into the app's env vars. Look through tables and rows and run read-only SQL, as the app's own database user. A statement that changes something is confirmed in two steps and backed up first. See [dangerous SQL](#dangerous-sql).
+- **Backups:** files and databases, encrypted, to Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 service. Schedules and retention per app, restore over the live app or as a copy next to it, bring an app back after its server is gone, downloads as zip and SQL. Mailboxes and a server's own settings (Nginx, PHP, databases, SSH, firewall, certificates, package list) have schedules too; settings are for downloading, and are never put back by themselves. The panel backs itself up too.
 - **Mail:** domains, mailboxes, aliases, size limits, outgoing queue and live log, with Postfix, Dovecot and Rspamd. Checks MX, SPF, DKIM, DMARC, reverse name, port 25 and blocklists, and writes the records to Cloudflare. Or only sending through a provider.
 - **Break-in protection:** fail2ban for SSH, website and WordPress logins, scanners and mail, with a list of blocked addresses, blocking and unblocking.
+- **Products:** group apps, App Platform apps and database clusters, with production and staging.
 - **Env vars:** grouped by product, with production and staging kept apart. Shared and per-app values, encrypted secrets, `.env` import, history and undo.
-- **Files:** browse, search, edit, upload, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
-- **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps can be deployed, restarted and rolled back, never deleted.
+- **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
+- **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps show their size and health, can be deployed, restarted and rolled back, with live logs and a console, and are never deleted. Clusters show which apps use them and the backups DigitalOcean keeps.
 - **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built: more than one user, deploy on push, a web terminal, webmail, a database browser, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+Not built: more than one user, deploy on push, a web terminal on servers, webmail, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
 ## Servers that already run something
 
@@ -58,9 +59,9 @@ Build it (Go 1.27, Node 22 or newer):
 Copy it to the machine that will run the panel, as root:
 
     mkdir -p /opt/iwos-panel
-    cp bin/* /opt/iwos-panel/
+    cp bin/iwos-panel bin/iwos-agent-linux-* /opt/iwos-panel/
     cp deploy/iwos-panel.service /etc/systemd/system/
-    echo 'IWOS_AGENT_HOST=panel.example.com' > /etc/default/iwos-panel
+    printf 'IWOS_AGENT_HOST=panel.example.com\nIWOS_ALLOW=203.0.113.4\n' > /etc/default/iwos-panel
     systemctl daemon-reload && systemctl enable --now iwos-panel
     journalctl -u iwos-panel | grep code=
 
@@ -73,7 +74,14 @@ The panel uses two ports:
 | `127.0.0.1:8080` | The dashboard | Only your HTTPS proxy. Signing in needs HTTPS, and the proxy must pass the original `Host` header. |
 | `:8443` | Agents | Your servers, **directly**. Agents check the panel's own certificate, so a proxy such as Cloudflare's orange cloud can't sit in front. |
 
-Keep the dashboard off the open internet: put it behind Cloudflare Access or a VPN, or set `IWOS_ALLOW`.
+### Who can reach the dashboard
+
+The panel doesn't start until you say who may open it. Set one of these, or both, and then a visitor has to pass both:
+
+- `IWOS_ALLOW`, a list of your addresses, such as those of your office or VPN. Behind a Cloudflare Tunnel or proxy also set `IWOS_TRUST_PROXY` to the proxy's address, or every visitor seems to come from the proxy. Don't list the proxy's own address in `IWOS_ALLOW`: that would let everyone in who comes through it.
+- `IWOS_ACCESS_TEAM` and `IWOS_ACCESS_AUD`, for Cloudflare Access. The panel checks the signature Access puts on each request, so going around Access doesn't work.
+
+`IWOS_ALLOW=0.0.0.0/0,::/0` lets everyone reach the login page, if you really want that.
 
 ### Settings
 
@@ -85,11 +93,17 @@ Keep the dashboard off the open internet: put it behind Cloudflare Access or a V
 | `IWOS_LISTEN` | `127.0.0.1:8080` | The dashboard |
 | `IWOS_DATA` | `data` | Database, keys and certificates |
 | `IWOS_AGENT_DIR` | `bin` | Folder with the agent binaries |
-| `IWOS_ALLOW` | everyone | Addresses that may open the dashboard, such as `203.0.113.4,10.0.0.0/8` |
-| `IWOS_TRUST_PROXY` | nobody | Proxies whose client address header is believed |
+| `IWOS_ALLOW` | required, unless Access is set | Addresses that may open the dashboard, such as `203.0.113.4,10.0.0.0/8` |
+| `IWOS_ACCESS_TEAM` | | The name before `.cloudflareaccess.com` |
+| `IWOS_ACCESS_AUD` | | The Application Audience tag of the Access application |
+| `IWOS_TRUST_PROXY` | nobody | Addresses of proxies that pass on Cloudflare's `CF-Connecting-IP` header |
 | `IWOS_MASTER_KEY_FILE` | `master.key` in the data folder | Keep the key apart from the database if you can |
 
 The panel needs to reach the internet over HTTPS: Cloudflare, Let's Encrypt, DigitalOcean, your storage, and GitHub once to download restic.
+
+### The release key
+
+`make agent` signs the agents with a key it makes on its first run, in `~/.config/iwos/release.key` (`IWOS_RELEASE_KEY_FILE` puts it elsewhere). An agent only accepts updates signed with the key it was built with, so a broken-into panel can't push its own program to your servers. Keep a copy of the key somewhere safe and off the panel's machine, and always build with the same one. If it is lost, or for agents from before this, stop `iwos-agent` on the server and attach it again with a new install command from its page.
 
 ### Tokens
 
@@ -100,6 +114,7 @@ Paste these under Settings. Each needs a 2FA code, is stored encrypted and is ne
 | For | Scopes |
 | --- | --- |
 | Seeing everything, App Platform deploys | `app:read`, `app:update`, `database:read`, `droplet:read` |
+| The console of App Platform apps | `app:access_console` |
 | Databases on managed clusters | `database:create`, `database:update`, `database:view_credentials` |
 | Creating, snapshotting and destroying droplets | `droplet:create`, `droplet:update`, `droplet:delete`, `image:create`, `snapshot:read`, `ssh_key:read`, `regions:read`, `sizes:read`, `actions:read` |
 
@@ -134,8 +149,21 @@ Files that must survive a deploy, such as uploads, belong in `shared/`.
 - The DigitalOcean client refuses to send any delete except for one droplet, and any change to a cluster except adding a trusted source. So it can't delete an app or a database cluster.
 - Restoring over a live app, removing a database and destroying a droplet make a backup first, and stop if that fails.
 - Cloudflare records the panel didn't make are left alone unless you confirm. Its own carry a comment.
-- Firewall and SSH changes go back by themselves if the agent can't reach the panel afterwards.
+- The agent dials out, so firewall and SSH changes can't cut it off, and a wrong one can be put right from the panel. A new SSH port is opened next to the old one and checked before the old one closes.
+- Agents only install updates signed with your release key.
+- The database browser logs in as the app's own user in a read-only session. Reads are in the audit log too.
 - Detaching a server leaves the server and its apps running.
+
+## Dangerous SQL
+
+The SQL box has two buttons. **Run** logs in read-only, so the database itself refuses anything that writes. **Run as a change** takes one statement and goes through the two-step confirmation with a 2FA code. It makes a fresh backup of the app first, and stops if that fails.
+
+- `DROP`, `TRUNCATE`, `DELETE`, `UPDATE`, `REPLACE` and `ALTER` that removes or changes something count as dangerous. So does anything the panel can't read, such as `CALL`, `DO` and functions.
+- Before a dangerous one runs, the panel names the table, counts the rows that go, says so when that is all of them, and asks you to type the action and the table, such as `DROP orders`.
+- An app that is protected refuses dangerous statements until its protection is removed. Production apps start out protected.
+- Dropping a database or schema, managing its users, `SET`, `GRANT` and `/*!` comments never run here. The agent checks this again on the server.
+
+This covers the panel's own SQL. It can't look inside an app's code, its deploy and scheduled commands, or what someone types in the App Platform console.
 
 ## Working on it
 
@@ -150,7 +178,7 @@ Files that must survive a deploy, such as uploads, belong in `shared/`.
 
 | Folder | |
 | --- | --- |
-| `cmd/` | The two binaries |
+| `cmd/` | The two binaries, and the tool that signs agents |
 | `internal/panel` | API, database, jobs, confirmation, DigitalOcean |
 | `internal/agent` | What runs on each server |
 | `internal/wire` | The protocol between them |

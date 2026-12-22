@@ -125,7 +125,7 @@ func (a *Agent) openMail(ctx context.Context) error {
 	if err != nil || !s.Firewall {
 		return err
 	}
-	return applyFirewall(ctx, *s, func(string) {})
+	return applyFirewall(ctx, *s, sshPorts(sshd(ctx)), func(string) {})
 }
 
 func mailPackages(ctx context.Context, server bool, line func(string)) error {

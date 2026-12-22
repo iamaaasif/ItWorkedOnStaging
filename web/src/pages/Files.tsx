@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ago, api, bytes, get, post, type App } from '../api'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { ApiError, ago, api, bytes, get, post, type App } from '../api'
 import { Err, Icon, Loading, Modal, useAction, useShell } from '../ui'
+
+const Editor = lazy(() => import('./Editor'))
 
 interface Entry { name: string; dir: boolean; link?: string; size: number; modified: string; mode: string }
 interface List { path: string; writable: boolean; entries: Entry[]; more: boolean }
@@ -8,6 +10,23 @@ interface Chunk { size: number; offset: number; data: string | null; mode: strin
 interface Trashed { id: string; path: string; why: string; dir: boolean; size: number; at: string; purgeAt: string }
 
 const raw = (b64: string | null) => Uint8Array.from(atob(b64 ?? ''), (c) => c.charCodeAt(0))
+/** Sends a file in pieces, so its size and a shaky line don't matter. */
+async function send(url: string, f: File, onPart: (done: number) => void) {
+  const PART = 8 * 1024 * 1024
+  if (f.size <= PART) return api('POST', url, f)
+  const id = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('')
+  for (let at = 0; at < f.size; at += PART) {
+    const more = at + PART < f.size
+    for (let n = 1; ; n++) {
+      try { await api('POST', `${url}&upload=${id}&offset=${at}${more ? '&more=1' : ''}`, f.slice(at, at + PART)); break } catch (e) {
+        // Only a broken line is worth another try, and not for the last piece: it may have arrived.
+        if (!(e instanceof ApiError) || ![0, 503, 504].includes(e.status) || n === 5 || !more) throw e
+        await new Promise((r) => setTimeout(r, 1000 * n))
+      }
+    }
+    onPart(Math.min(f.size, at + PART))
+  }
+}
 const join = (dir: string, name: string) => (dir === '.' ? name : `${dir}/${name}`)
 
 export function Files({ app }: { app: App }) {
@@ -30,12 +49,12 @@ export function Files({ app }: { app: App }) {
   const open = (d: string) => { setDir(d); setFile('') }
   const upload = async (files: FileList | null) => {
     for (const f of files ?? []) {
-      if (f.size > 200 * 1024 * 1024) { toast(`${f.name} is over 200 MB.`, true); continue }
+      if (f.size > 10 * 1024 ** 3) { toast(`${f.name} is over 10 GB.`, true); continue }
       setSending(f.name)
       const target = `${base}/upload?path=${encodeURIComponent(join(dir, f.name))}`
       const taken = list?.entries.some((e) => e.name === f.name)
       if (taken && !confirmReplace(f.name)) continue
-      await attempt(() => api('POST', target + (taken ? '&replace=1' : ''), f), `${f.name} uploaded.`)
+      await attempt(() => send(target + (taken ? '&replace=1' : ''), f, (n) => setSending(`${f.name} ${Math.floor((100 * n) / f.size)}%`)), `${f.name} uploaded.`)
     }
     setSending(''); reload()
     if (pick.current) pick.current.value = ''
@@ -127,7 +146,6 @@ function Viewer({ app, path, onChanged, onOpen, onRename, onDelete }: { app: App
   }, [c])
   if (!c) return <section className="pn"><Loading error={error} /></section>
   const editable = c.writable && !!c.sum && !binary
-  const n = text.split('\n').length
   return (
     <section className="pn">
       <header>
@@ -144,8 +162,8 @@ function Viewer({ app, path, onChanged, onOpen, onRename, onDelete }: { app: App
       {c.masked && <p className="mu sm pad" style={{ paddingBlock: 10 }}>Values are hidden here. Env vars are managed in the Env vars tab.</p>}
       {!c.sum && !c.masked && <p className="mu sm pad" style={{ paddingBlock: 10 }}>Showing the last 512 KB of {bytes(c.size)}.</p>}
       {/\.(png|jpe?g|gif|webp|ico)$/i.test(path) && c.size > 0 && c.size <= 8 << 20 ? <div className="pad" style={{ textAlign: 'center' }}><img src={`/api/apps/${app.id}/image?path=${q}`} alt={path} style={{ maxWidth: '100%', maxHeight: 520 }} /></div> : binary ? <div className="empty">This isn't a text file. Download it to look inside.</div>
-        : draft !== null ? <textarea className="inp" aria-label={`Contents of ${path}`} style={{ border: 0, borderRadius: 0, height: 520, resize: 'vertical', whiteSpace: 'pre' }} spellCheck={false} autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} />
-        : <div className="code" tabIndex={0} aria-label={`Contents of ${path}`}><pre className="nums" aria-hidden="true">{c.offset ? '' : Array.from({ length: n }, (_, i) => i + 1).join('\n')}</pre><pre>{text}</pre></div>}
+        : text.length > 1 << 20 || c.offset ? <div className="code" tabIndex={0} aria-label={`Contents of ${path}`}><span /><pre>{text}</pre></div>
+        : <Suspense fallback={<Loading error="" />}><Editor key={draft === null ? 'view' : 'edit'} path={path} text={text} onChange={draft === null ? undefined : setDraft} /></Suspense>}
       <div className="line mu sm"><span>{bytes(c.size)} · mode {c.mode} · {c.writable ? 'editable' : 'read only'}</span></div>
       {review && draft !== null && (
         <Modal title={`Save ${path}`} onClose={() => setReview(false)} wide>

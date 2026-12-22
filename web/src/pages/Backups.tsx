@@ -39,7 +39,7 @@ export function BackupsPage({ app }: { app?: App }) {
       {!stores.length ? <section className="pn empty"><b style={{ color: 'var(--fg)' }}>Add a place for backups</b><span>Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 bucket. Backups are encrypted before they leave the server.</span>{user.role === 'owner' && <button className="btn pri" onClick={() => setAdding(true)}>Add a destination</button>}</section> : <>
         <Panel title="Schedules" side={app && <><button className="btn sm" onClick={() => run({ kind: 'app', appId: app.id, storeId: plans[0]?.storeId ?? stores[0].id })}>Back up now</button><button className="btn sm" onClick={() => setPlan('new')}><Icon name="plus" size={13} />Schedule</button></>}>
           {!plans.length ? <div className="empty">{app ? "This app isn't backed up on a schedule." : 'Nothing is backed up on a schedule.'}</div> : <div className="scroll"><table style={{ minWidth: 700 }}><thead><tr><th>What</th><th>When</th><th>Last</th><th>Next</th><th /></tr></thead><tbody>{plans.map((p) => (
-            <tr key={p.id}><td><b>{p.kind === 'mail' ? `Mail on ${p.name}` : p.name}</b><div className="mu sm">to {p.store}</div></td><td>{planWord(p)}</td>
+            <tr key={p.id}><td><b>{p.kind === 'mail' ? `Mail on ${p.name}` : p.kind === 'server' ? `Settings of ${p.name}` : p.name}</b><div className="mu sm">to {p.store}</div></td><td>{planWord(p)}</td>
               <td>{p.error ? <Tone level="er"><span className="wrap sm">{p.error}</span></Tone> : p.lastOk ? <Tone level="ok">{ago(p.lastOk)}</Tone> : <span className="mu">Not yet</span>}</td>
               <td className="sm">{p.paused ? <span className="chip wa">Paused</span> : when(p.next)}</td>
               <td className="end"><span className="row" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}><button className="btn sm" onClick={() => run({ id: p.id })}>Run now</button><button className="btn sm" onClick={() => setPlan(p)}>Edit</button><button className="btn sm dan" onClick={() => destroy('plan.delete', String(p.id), reload)}>Delete…</button></span></td></tr>
@@ -109,6 +109,7 @@ function KeyModal({ store, onClose }: { store: Store; onClose: () => void }) {
 function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: App; stores: Store[]; onClose: () => void; onDone: () => void }) {
   const { data: apps } = useData<App[]>(old || app ? null : '/apps')
   const { data: mail } = useData<MailServer[]>(old || app ? null : '/mail')
+  const { data: servers } = useData<Server[]>(old || app ? null : '/servers')
   const [what, setWhat] = useState(old ? `${old.kind}:${old.appId || old.serverId}` : app ? `app:${app.id}` : '')
   const [f, set] = useState({ storeId: old?.storeId ?? stores[0].id, every: old?.every ?? ('daily' as Every), paused: old?.paused ?? false })
   const start = localTime(old?.atHour ?? 20, old?.every ?? 'daily')
@@ -121,7 +122,7 @@ function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: App
     const [kind, id] = what.split(':')
     let atHour = f.every === 'hourly' ? 0 : f.every === '6h' ? hour % 6 : hour
     if (f.every === 'weekly') atHour = Array.from({ length: 7 }, (_, d) => d * 24 + hour).find((x) => localTime(x, 'weekly').day === day)!
-    await api('PUT', '/backups/plan', { ...f, kind, appId: kind === 'app' ? +id : 0, serverId: kind === 'mail' ? id : '', atHour, keep })
+    await api('PUT', '/backups/plan', { ...f, kind, appId: kind === 'app' ? +id : 0, serverId: kind === 'mail' || kind === 'server' ? id : '', atHour, keep })
     onDone()
   }
   const num = (k: keyof Keep, label: string) => <Field label={label}><input className="inp" type="number" min={k === 'last' ? 1 : 0} max={1000} required value={keep[k]} onChange={(e) => setKeep({ ...keep, [k]: +e.target.value })} /></Field>
@@ -131,6 +132,7 @@ function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: App
         {!old && !app && <Field label="Back up"><select className="inp" required value={what} onChange={(e) => setWhat(e.target.value)}><option value="">Pick one</option>
           <optgroup label="Apps, with their databases">{apps?.filter((a) => !a.deleted).map((a) => <option key={a.id} value={`app:${a.id}`}>{a.name} ({a.environment})</option>)}</optgroup>
           {!!mail?.some((m) => m.host) && <optgroup label="Mailboxes">{mail.filter((m) => m.host).map((m) => <option key={m.serverId} value={`mail:${m.serverId}`}>Mail on {m.server}</option>)}</optgroup>}
+          {!!servers?.length && <optgroup label="Server settings: web server, PHP, firewall, SSH, certificates">{servers.filter((s) => s.enrolled && !s.destroyed && s.hello.mode !== 'watch').map((s) => <option key={s.id} value={`server:${s.id}`}>Settings of {s.name}</option>)}</optgroup>}
           <option value="panel:">This panel</option></select></Field>}
         <div className="fields">
           <Field label="To"><select className="inp" value={f.storeId} disabled={!!old} onChange={(e) => set({ ...f, storeId: +e.target.value })}>{stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>
@@ -164,6 +166,7 @@ function PointModal({ p, servers, onClose, reload }: { p: Point; servers: Server
     <Modal title={`${p.name}, ${when(p.at)}`} onClose={onClose}>
       <span className="mu">{bytes(p.bytes)} in {p.store}, made {why[p.why] ?? p.why}.{hasDB && ` With ${p.detail.dbs!.map((d) => d.name).join(', ')}.`}</span>
       {p.kind === 'panel' && <div className="note">This is the panel's own database, with all settings and keys. It's brought back from a terminal, with the recovery key; the README has the steps.</div>}
+      {p.kind === 'server' && <><div className="note">These are the settings files of the server, with its keys, and a list of its installed packages. Take what you need from the download. Nothing is put back by itself, because old settings on a changed server can stop it.</div><div><a className="btn" href={`/api/backups/${p.id}/download?part=files`} download>Download (.zip)</a></div></>}
       {mode === '' && p.kind === 'app' && <>
         {app && !lost && <div className="col tight"><b>Put it back over the live app</b><span className="mu sm">What is there now is backed up first.</span><div className="row"><button className="btn dan" onClick={() => over('all')}>Everything…</button>{hasDB && <><button className="btn" onClick={() => over('files')}>Files only…</button><button className="btn" onClick={() => over('data')}>Database only…</button></>}</div></div>}
         {lost && <div className="note wa row between"><span className="grow">The server of this app was destroyed.</span><button className="btn sm pri" onClick={() => setMode('recover')}>Bring it back on another server</button></div>}

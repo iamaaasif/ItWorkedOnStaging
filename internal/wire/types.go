@@ -336,6 +336,7 @@ type FileWrite struct {
 	Final   bool   `json:"final"`
 	IfSum   string `json:"ifSum,omitempty"` // refuse if the file changed since it was read
 	NewOnly bool   `json:"newOnly"`
+	More    bool   `json:"-"` // for the panel: the browser has more to send
 }
 
 type FileRename struct {

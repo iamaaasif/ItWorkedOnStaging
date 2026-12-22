@@ -45,7 +45,11 @@ func (p *Panel) handleFileRead(w http.ResponseWriter, r *http.Request, s *sessio
 
 // sendFile streams src to a server in pieces.
 func (p *Panel) sendFile(ctx context.Context, a *App, w wire.FileWrite, src io.Reader) error {
-	w.App, w.Upload = a.Name, hex.EncodeToString(random(12))
+	w.App = a.Name
+	if w.Upload == "" {
+		w.Upload = hex.EncodeToString(random(12))
+	}
+	last := !w.More // the browser sends big files in several requests
 	// Always one piece ahead, so the last one can be marked as such.
 	cur, next := make([]byte, filePiece), make([]byte, filePiece)
 	n, err := io.ReadFull(src, cur)
@@ -57,14 +61,14 @@ func (p *Panel) sendFile(ctx context.Context, a *App, w wire.FileWrite, src io.R
 		if err == nil {
 			m, err = io.ReadFull(src, next)
 		}
-		w.Data, w.Final = cur[:n], m == 0
+		w.Data, w.Final = cur[:n], m == 0 && last
 		if m == 0 && err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return userErr(400, "The upload was cut off.")
 		}
 		if e := p.quick(ctx, a.ServerID, wire.OpFileWrite, w, nil); e != nil {
 			return e
 		}
-		if w.Final {
+		if m == 0 {
 			return nil
 		}
 		w.Offset += int64(n)
@@ -104,8 +108,17 @@ func (p *Panel) handleFileUpload(w http.ResponseWriter, r *http.Request, s *sess
 	_ = rc.SetReadDeadline(time.Now().Add(30 * time.Minute))
 	_ = rc.SetWriteDeadline(time.Now().Add(31 * time.Minute))
 	q := r.URL.Query()
-	if err := p.sendFile(r.Context(), a, wire.FileWrite{Path: q.Get("path"), NewOnly: q.Get("replace") != "1"}, r.Body); err != nil {
+	f := wire.FileWrite{Path: q.Get("path"), NewOnly: q.Get("replace") != "1", Upload: q.Get("upload"), More: q.Get("more") == "1"}
+	if f.Upload != "" {
+		if f.Offset, err = strconv.ParseInt(q.Get("offset"), 10, 64); err != nil || f.Offset < 0 {
+			return errNotFound
+		}
+	}
+	if err := p.sendFile(r.Context(), a, f, r.Body); err != nil {
 		return err
+	}
+	if f.More {
+		return reply(w, nil)
 	}
 	p.log(r, s, "file.upload", a.Name, wire.CleanRel(q.Get("path")))
 	return reply(w, nil)

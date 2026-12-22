@@ -30,6 +30,7 @@ const (
 	OpBackupForget  = "backup.forget"
 	OpBackupDump    = "backup.dump"
 	OpBackupTest    = "backup.test"
+	OpConfigBackup  = "config.backup"
 
 	OpSecurity      = "security.get"
 	OpSecurityApply = "security.apply"
@@ -278,11 +279,18 @@ type SnapshotRef struct {
 	Snapshot string `json:"snapshot"`
 }
 
+// ConfigBackup stores a server's own settings: what is in /etc for the
+// programs it runs, and the list of installed packages.
+type ConfigBackup struct {
+	Repo Repo `json:"repo"`
+	Keep Keep `json:"keep"`
+}
+
 // BackupDump streams one part of a snapshot: the app's files as a zip, or one
 // database as SQL.
 type BackupDump struct {
 	SnapshotRef
-	App string `json:"app"`
+	App string `json:"app"` // empty for a server's settings
 	DB  string `json:"db,omitempty"`
 }
 
@@ -305,7 +313,7 @@ type Security struct {
 	SwapMB      int      `json:"swapMB"`
 	Timezone    string   `json:"timezone"`
 	Hostname    string   `json:"hostname"`
-	SSHPort     int      `json:"sshPort"` // read only
+	SSHPort     int      `json:"sshPort"` // 0 keeps the present one
 	HasKeys     bool     `json:"hasKeys"` // read only: someone can log in with a key
 	Rules       []string `json:"rules"`   // read only
 	// Listening is read only: what a firewall could cut off.
@@ -330,6 +338,8 @@ func (s Security) Validate() error {
 		}
 	}
 	switch {
+	case s.SSHPort < 0 || s.SSHPort > 65535 || s.SSHPort == 80 || s.SSHPort == 443:
+		return errors.New("the SSH port must be between 1 and 65535, and not a web port")
 	case s.Web != "all" && s.Web != "cloudflare" && s.Web != "none":
 		return errors.New("pick who can reach the web ports")
 	case s.RebootAt != "" && !reClock.MatchString(s.RebootAt):
@@ -344,9 +354,17 @@ func (s Security) Validate() error {
 	return nil
 }
 
+// AgentUpdate names a new agent. Sig is the release key's signature of what
+// ReleaseText returns, so not even the panel can make an agent run a program
+// that wasn't built by whoever holds that key.
 type AgentUpdate struct {
 	SHA256  string `json:"sha256"`
 	Version string `json:"version"`
+	Sig     []byte `json:"sig"`
+}
+
+func ReleaseText(version, arch, sha256 string) []byte {
+	return []byte("iwos-agent release\n" + version + "\n" + arch + "\n" + sha256 + "\n")
 }
 
 // CloudflareRanges are the addresses Cloudflare connects from

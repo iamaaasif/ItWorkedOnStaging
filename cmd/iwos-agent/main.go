@@ -12,7 +12,8 @@ import (
 	"github.com/iamaaasif/ItWorkedOnStaging/internal/agent"
 )
 
-var version = "dev"
+// Both are set when building; see the Makefile.
+var version, releaseKey = "dev", ""
 
 func main() {
 	if len(os.Args) < 2 {
@@ -22,6 +23,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	a := agent.New(version)
+	a.ReleaseKey = releaseKey
 	var err error
 	switch os.Args[1] {
 	case "version":

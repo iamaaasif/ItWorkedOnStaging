@@ -8,6 +8,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -47,6 +48,9 @@ func newBox(t *testing.T) box {
 	}
 	a := New("test")
 	a.WordPress = "http://127.0.0.1:9100"
+	if err := os.MkdirAll(a.StateDir, 0o700); err != nil { // the installer does this
+		t.Fatal(err)
+	}
 	return box{t, a}
 }
 
@@ -382,6 +386,146 @@ func TestSecurity(t *testing.T) {
 	b.must(wire.OpSecurity, nil, &got)
 	if got.Web != "all" || len(got.SSHFrom) != 0 || strings.Contains(strings.Join(got.Rules, " "), "8090") || !strings.Contains(strings.Join(got.Rules, " "), "9999") || got.SSHKeysOnly {
 		t.Fatalf("%+v", got)
+	}
+
+	// --- moving SSH. The socket is how Ubuntu 24.04 does it, the service how 22.04 does.
+	answers := func(port string) bool {
+		_, err := run(context.Background(), "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/"+port+"; read -t 3 -N 4 x <&3; [ \"$x\" = SSH- ]")
+		return err == nil
+	}
+	for _, how := range []string{"systemctl stop ssh; systemctl enable --now ssh.socket", "systemctl disable --now ssh.socket; systemctl enable --now ssh"} {
+		b.sh(how + "; sleep 1")
+		if !answers("22") {
+			t.Fatal("SSH isn't there to begin with")
+		}
+		got.SSHPort = 2222
+		b.must(wire.OpSecurityApply, got, nil)
+		if answers("22") || !answers("2222") {
+			t.Fatalf("SSH didn't move with %q", how)
+		}
+		b.must(wire.OpSecurity, nil, &got)
+		if r := strings.Join(got.Rules, " "); got.SSHPort != 2222 || !strings.Contains(r, "2222") || strings.Contains(r, "22/tcp comment 'iwos-ssh'") && !strings.Contains(r, "2222/tcp") {
+			t.Fatalf("%+v", got)
+		}
+		b.sh("python3 -m http.server 2299 >/dev/null 2>&1 & sleep 1")
+		got.SSHPort = 2299
+		b.refused(wire.OpSecurityApply, got, "already uses port 2299")
+		b.sh("pkill -f 'http.server 2299'")
+		// A file of someone else's that also sets a port: nothing may change.
+		b.sh("echo 'Port 2200' > /etc/ssh/sshd_config.d/50-other.conf; systemctl daemon-reload")
+		got.SSHPort = 2223
+		b.refused(wire.OpSecurityApply, got, "another SSH config file")
+		if !answers("2222") {
+			t.Fatal("SSH is gone after a change that failed")
+		}
+		if r := b.sh("ufw status"); strings.Contains(r, "2223") || !strings.Contains(r, "2222") {
+			t.Fatal(r)
+		}
+		b.sh("rm /etc/ssh/sshd_config.d/50-other.conf; systemctl daemon-reload")
+		got.SSHPort = 22
+		b.must(wire.OpSecurityApply, got, nil)
+		if !answers("22") || answers("2222") {
+			t.Fatal("SSH didn't come back to port 22")
+		}
+	}
+}
+
+// Looking into a database: what can be read, and that nothing else is possible.
+func TestBrowse(t *testing.T) {
+	b := newBox(t)
+	b.must(wire.OpStackInstall, wire.Stack{MariaDB: true}, nil)
+	d, other := db("browse"), db("neighbour")
+	for i, x := range []wire.Database{d, other} {
+		b.clean(x.Name)
+		b.must(wire.OpAppProvision, wire.AppSpec{Name: x.Name, Kind: wire.KindStatic, Port: 4400 + 2*i}, nil)
+		b.must(wire.OpDBCreate, wire.AppDB{App: x.Name, Database: x}, nil)
+	}
+	t.Cleanup(func() {
+		_ = dropLocalDB(context.Background(), d.Name)
+		_ = dropLocalDB(context.Background(), other.Name)
+	})
+	change := func(sql string) (out wire.DBResult) {
+		t.Helper()
+		b.must(wire.OpDBChange, wire.DBSQL{Database: d, SQL: sql}, &out)
+		return
+	}
+	change("CREATE TABLE `odd `` name` (id INT PRIMARY KEY AUTO_INCREMENT, note TEXT, raw BLOB, at DATETIME)")
+	change("CREATE VIEW v AS SELECT id FROM `odd `` name`")
+	change("INSERT INTO `odd `` name` (note, raw) SELECT concat('row 100% ', seq), x'00ff' FROM seq_1_to_120")
+	if r := change("UPDATE `odd `` name` SET note=NULL WHERE id<=3"); r.Changed != 3 {
+		t.Fatalf("%+v", r)
+	}
+	var tables []wire.DBTable
+	b.must(wire.OpDBTables, d, &tables)
+	if len(tables) != 2 || tables[0].Name != "odd ` name" || !tables[1].View {
+		t.Fatalf("%+v", tables)
+	}
+	var r wire.DBResult
+	b.must(wire.OpDBRows, wire.DBRows{Database: d, Table: "odd ` name", Sort: "id", Desc: true}, &r)
+	if len(r.Rows) != 50 || !r.More || *r.Rows[0][0] != "120" || len(r.Schema) != 4 || !r.Schema[0].Key {
+		t.Fatalf("%d %+v", len(r.Rows), r.Schema)
+	}
+	r = wire.DBResult{}
+	b.must(wire.OpDBRows, wire.DBRows{Database: d, Table: "odd ` name", Offset: 100}, &r)
+	if len(r.Rows) != 20 || r.More {
+		t.Fatalf("last page: %d", len(r.Rows))
+	}
+	r = wire.DBResult{}
+	b.must(wire.OpDBRows, wire.DBRows{Database: d, Table: "odd ` name", Column: "note", Find: "100% 7"}, &r)
+	if len(r.Rows) != 11 { // 7 and 70 to 79
+		t.Fatalf("found %d", len(r.Rows))
+	}
+	b.refused(wire.OpDBRows, wire.DBRows{Database: d, Table: "odd ` name", Sort: "id`; DROP TABLE x"}, "isn't there")
+	r = wire.DBResult{}
+	b.must(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "-- look\nSELECT count(*) AS n, NULL AS x FROM `odd `` name`;"}, &r)
+	if *r.Rows[0][0] != "120" || r.Rows[0][1] != nil || r.Columns[0] != "n" {
+		t.Fatalf("%+v", r)
+	}
+	b.refused(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "DELETE FROM v"}, "only read")
+	b.refused(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "SELECT 1; DELETE FROM v"}, "")
+	b.refused(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "ANALYZE DELETE FROM `odd `` name`"}, "only read")
+	b.refused(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "SELECT * FROM neighbour.x"}, "denied")
+	b.refused(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "SELECT 1 INTO OUTFILE '/tmp/x'"}, "denied")
+	b.refused(wire.OpDBChange, wire.DBSQL{Database: d, SQL: "DROP DATABASE neighbour"}, "can't be run here")
+	b.refused(wire.OpDBChange, wire.DBSQL{Database: d, SQL: "DROP DATABASE " + d.Name}, "can't be run here")
+	b.refused(wire.OpDBChange, wire.DBSQL{Database: d, SQL: "DROP TABLE neighbour.x"}, "denied")
+	r = wire.DBResult{}
+	b.must(wire.OpDBQuery, wire.DBSQL{Database: d, SQL: "SELECT count(*) FROM `odd `` name`"}, &r)
+	if *r.Rows[0][0] != "120" {
+		t.Fatalf("something was deleted: %s", *r.Rows[0][0])
+	}
+}
+
+func TestConfigBackup(t *testing.T) {
+	b := newBox(t)
+	b.sh("mkdir -p /etc/nginx/conf.d; echo '# mine' > /etc/nginx/conf.d/mine.conf")
+	repo := boxRepo
+	repo.URL += "-config"
+	var res wire.BackupResult
+	b.must(wire.OpConfigBackup, wire.ConfigBackup{Repo: repo, Keep: wire.Keep{Last: 1}}, &res)
+	b.sh("echo '# changed' > /etc/nginx/conf.d/mine.conf")
+	first := res.New.ID
+	res = wire.BackupResult{}
+	b.must(wire.OpConfigBackup, wire.ConfigBackup{Repo: repo, Keep: wire.Keep{Last: 1}}, &res)
+	if len(res.Left) != 1 || res.New.ID == first {
+		t.Fatalf("%+v", res)
+	}
+	var zip bytes.Buffer
+	if err := b.a.dumpBackup(context.Background(), wire.BackupDump{SnapshotRef: wire.SnapshotRef{Repo: repo, Snapshot: res.New.ID}}, func(v any) error {
+		zip.Write(v.(wire.Bytes).Data)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile("/tmp/config.zip", zip.Bytes(), 0o600)
+	list := b.sh("python3 -m zipfile -l /tmp/config.zip")
+	for _, f := range []string{"etc/nginx/conf.d/mine.conf", "etc/ssh/sshd_config", "server-info/packages.txt", "etc/fstab"} {
+		if !strings.Contains(list, f) {
+			t.Errorf("%s isn't in the backup", f)
+		}
+	}
+	if exists(b.a.file("server-info")) {
+		t.Error("the package list was left behind")
 	}
 }
 

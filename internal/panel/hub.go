@@ -329,6 +329,7 @@ type Server struct {
 	Droplet   *Droplet      `json:"droplet"`
 	DropletID int64         `json:"dropletId"`
 	Destroyed int64         `json:"destroyed"`
+	Tags      []string      `json:"tags"`
 	Outdated  bool          `json:"outdated"` // the panel has another version of the agent
 }
 
@@ -345,7 +346,12 @@ func (p *Panel) servers(ctx context.Context, id string) ([]Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	tags, err := p.tags(ctx, "server")
+	if err != nil {
+		return nil, err
+	}
 	for i := range list {
+		list[i].Tags = append([]string{}, tags[list[i].ID]...)
 		if l, ok := p.hub.get(list[i].ID); ok {
 			list[i].Online, list[i].Metrics = true, l.metrics
 		}

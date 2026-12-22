@@ -112,6 +112,7 @@ type dropletSnapshot struct {
 	Name    string  `json:"name"`
 	Created string  `json:"created_at"`
 	GB      float64 `json:"size_gigabytes"`
+	Backup  bool    `json:"backup"` // made by DigitalOcean, not by a person
 }
 
 func (s dropletSnapshot) id() string {
@@ -142,7 +143,7 @@ func (p *Panel) handleSnapshots(w http.ResponseWriter, r *http.Request, s *sessi
 	if err != nil {
 		return err
 	}
-	l, err := all[dropletSnapshot](r.Context(), c, base+"/snapshots", "snapshots")
+	l, err := dropletImages(r.Context(), c, base)
 	if err != nil {
 		return err
 	}
@@ -150,6 +151,20 @@ func (p *Panel) handleSnapshots(w http.ResponseWriter, r *http.Request, s *sessi
 		l[i].ID = l[i].id()
 	}
 	return reply(w, l)
+}
+
+// dropletImages lists what a droplet can be restored from: snapshots people
+// took, and DigitalOcean's own backups if those are switched on.
+func dropletImages(ctx context.Context, c doClient, base string) ([]dropletSnapshot, error) {
+	l, err := all[dropletSnapshot](ctx, c, base+"/snapshots", "snapshots")
+	if err != nil {
+		return nil, err
+	}
+	b, err := all[dropletSnapshot](ctx, c, base+"/backups", "backups")
+	for i := range b {
+		b[i].Backup = true
+	}
+	return append(l, b...), err
 }
 
 // dropletAction asks DigitalOcean for something and waits until it is done.
@@ -216,7 +231,7 @@ func (p *Panel) snapshotTarget(ctx context.Context, target string) (*Server, doC
 	if err != nil {
 		return nil, c, "", nil, err
 	}
-	l, err := all[dropletSnapshot](ctx, c, base+"/snapshots", "snapshots")
+	l, err := dropletImages(ctx, c, base)
 	if err != nil {
 		return nil, c, "", nil, err
 	}
@@ -302,7 +317,7 @@ func previewDropletDestroy(p *Panel, ctx context.Context, target string) (*Previ
 			pv.Goes = append(pv.Goes, "Mail for "+d.Domain+" stops")
 		}
 	}
-	pv.Notes = []string{"First every app and all mail is backed up, then DigitalOcean takes a snapshot. If any of that fails, the droplet stays.",
+	pv.Notes = []string{"First every app, all mail and the server's settings are backed up, then DigitalOcean takes a snapshot. If any of that fails, the droplet stays.",
 		"The snapshot stays in DigitalOcean and costs a little until you delete it there.", "Its apps stay in the panel and can be recovered on another server from their backups.", "The IP address is lost."}
 	return pv, nil
 }
@@ -329,11 +344,16 @@ func runDropletDestroy(p *Panel, ctx context.Context, s *session, target string)
 				return fmt.Errorf("%s couldn't be backed up, so the droplet stays: %w", apps[i].Name, err)
 			}
 		}
-		if m, err := p.mailServer(ctx, sv.ID); err == nil && len(m.Boxes) > 0 {
-			stores, err := p.stores(ctx)
-			if err != nil {
-				return err
+		stores, err := p.stores(ctx)
+		if err != nil {
+			return err
+		}
+		if len(stores) > 0 {
+			if err := p.backup(ctx, "server", 0, sv.ID, stores[0].ID, wire.Keep{}, "before destroying "+sv.Name, out); err != nil {
+				return fmt.Errorf("the server's settings couldn't be backed up, so the droplet stays: %w", err)
 			}
+		}
+		if m, err := p.mailServer(ctx, sv.ID); err == nil && len(m.Boxes) > 0 {
 			if err := p.backup(ctx, "mail", 0, sv.ID, stores[0].ID, wire.Keep{}, "before destroying "+sv.Name, out); err != nil {
 				return fmt.Errorf("mail couldn't be backed up, so the droplet stays: %w", err)
 			}

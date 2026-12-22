@@ -12,7 +12,7 @@ export interface Droplet { id: number; name: string; status: string; memory: num
 export interface Server {
   id: string; name: string; protected: boolean; online: boolean; enrolled: boolean; ip: string; seen: number; apps: number
   hello: { version: string; hostname: string; os: string; arch: string; cpus: number; memTotal: number; mode?: string; supported?: boolean; cyberPanel?: boolean }
-  metrics: Metrics | null; droplet: Droplet | null; dropletId: number; destroyed: number; outdated: boolean
+  metrics: Metrics | null; droplet: Droplet | null; dropletId: number; destroyed: number; outdated: boolean; tags: string[]
 }
 export interface Service { name: string; desc: string; active: string; sub: string; memory: number; since: string }
 export type Kind = 'node' | 'wordpress' | 'php' | 'static'
@@ -24,7 +24,7 @@ export interface Spec {
 export interface Release { number: number; name: string; jobId: number; commit: string; subject: string; by: string; status: string; error: string; at: number; ms: number }
 export interface App {
   id: number; name: string; productId: number; product: string; serverId: string; server: string; environment: Env; spec: Spec
-  deployKey: string; live: string; protected: boolean; envPending: boolean; created: number; deleted: number; last: Release | null
+  deployKey: string; live: string; protected: boolean; envPending: boolean; created: number; deleted: number; last: Release | null; tags: string[]
 }
 export interface AppStatus { state: string; release: string; port: number; node: string; memory: number; since: string; restarts: number; releases: string[] }
 export interface Product { id: number; name: string; about: string; apps: App[] }
@@ -33,8 +33,12 @@ export interface JobLine { seq: number; at: number; step: string; line: string; 
 export interface Audit { id: number; at: number; who: string; ip: string; action: string; target: string; detail: string }
 export interface Alert { level: string; title: string; text: string; link: string }
 export interface Deployment { id: string; cause: string; phase: string; created_at: string; updated_at: string }
+export interface DOComponent { name: string; instance_size_slug: string; instance_count: number }
+export interface DOHealth { name: string; cpu_usage_percent: number; memory_usage_percent: number; replicas_desired: number; replicas_ready: number; state: string }
+export interface ProductLink { productId: number; environment: Env; kind: 'platform' | 'cluster'; ref: string; name: string }
 export interface DOApp {
-  id: string; spec: { name: string }; live_url: string; region: { slug: string }
+  id: string; health: DOHealth[]
+  spec: { name: string; domains: { domain: string }[] | null; services?: DOComponent[]; workers?: DOComponent[]; jobs?: DOComponent[]; databases?: { name: string; cluster_name: string }[] }; live_url: string; region: { slug: string }
   active_deployment: Deployment | null; in_progress_deployment: Deployment | null; pinned_deployment: Deployment | null
 }
 export interface DODatabase { id: string; name: string; engine: string; version: string; status: string; region: string; size: string; num_nodes: number }
@@ -49,11 +53,11 @@ export interface Store { id: number; name: string; kind: string; url: string; ke
 export interface Keep { last: number; daily: number; weekly: number; monthly: number }
 export type Every = 'hourly' | '6h' | 'daily' | 'weekly'
 export interface Plan {
-  id: number; kind: 'app' | 'mail' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
+  id: number; kind: 'app' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
   keep: Keep; paused: boolean; next: number; last: number; lastOk: number; error: string
 }
 export interface Point {
-  id: number; storeId: number; store: string; kind: 'app' | 'mail' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number
+  id: number; storeId: number; store: string; kind: 'app' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number
   detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[] }
 }
 export interface Backups { stores: Store[]; plans: Plan[]; points: Point[] }

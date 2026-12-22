@@ -203,6 +203,11 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("GET /api/backups/{id}/download", p.handleBackupDownload)
 
 	auth("GET /api/databases", p.handleDatabases)
+	auth("GET /api/databases/{id}/tables", p.handleDBTables)
+	auth("GET /api/databases/{id}/rows", p.handleDBRows)
+	auth("POST /api/databases/{id}/query", p.handleDBQuery)
+	auth("PUT /api/tags", p.handleTags)
+	auth("GET /api/links", p.handleLinks)
 	auth("GET /api/alerts", p.handleNotify)
 	auth("PUT /api/alerts", p.handleNotifySave)
 	auth("POST /api/alerts/test", p.handleNotifyTest)
@@ -211,6 +216,7 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("POST /api/products", p.handleProductAdd)
 	auth("GET /api/products/{id}", p.handleProduct)
 	auth("PUT /api/products/{id}", p.handleProductEdit)
+	auth("POST /api/products/{id}/links", p.handleLink)
 
 	auth("GET /api/env", p.handleEnv)
 	auth("PUT /api/env", p.handleEnvSave)
@@ -262,6 +268,9 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("GET /api/do/apps/{doid}", p.handleDOApp)
 	auth("POST /api/do/apps/{doid}/{act}", p.handleDOAction)
 	auth("GET /api/do/apps/{doid}/logs", p.handleDOLogs)
+	auth("GET /api/do/apps/{doid}/follow", p.handleDOFollow)
+	auth("GET /api/do/apps/{doid}/console", p.handleDOConsole)
+	auth("GET /api/do/databases/{doid}", p.handleDOCluster)
 
 	open("/api/", func(http.ResponseWriter, *http.Request) error { return errNotFound })
 	mux.Handle("/", uiHandler(ui))
@@ -271,6 +280,7 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 		p.fail(w, r, userErr(http.StatusForbidden, "Requests from other sites aren't allowed."))
 	}))
 	guarded := csrf.Handler(mux)
+	fence := &access{url: p.cfg.AccessURL, aud: p.cfg.AccessAUD}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -282,6 +292,13 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 		if len(p.cfg.Allow) > 0 && !inAny(p.cfg.Allow, ip) && r.URL.Path != "/healthz" {
 			http.Error(w, "Not allowed from this address.", http.StatusForbidden)
 			return
+		}
+		if p.cfg.AccessURL != "" && r.URL.Path != "/healthz" {
+			if err := fence.check(r); err != nil {
+				p.Log.Warn("refused by the Cloudflare Access check", "ip", ip, "err", err)
+				http.Error(w, "Open the panel through Cloudflare Access.", http.StatusForbidden)
+				return
+			}
 		}
 		guarded.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ipKey{}, ip.String())))
 	})

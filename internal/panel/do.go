@@ -127,6 +127,22 @@ type DODeployment struct {
 	Updated time.Time `json:"updated_at"`
 }
 
+type doComponent struct {
+	Name  string `json:"name"`
+	Size  string `json:"instance_size_slug"`
+	Count int    `json:"instance_count"`
+}
+
+// doHealth is how one component of a running app is doing.
+type doHealth struct {
+	Name    string  `json:"name"`
+	CPU     float64 `json:"cpu_usage_percent"`
+	Memory  float64 `json:"memory_usage_percent"`
+	Desired int     `json:"replicas_desired"`
+	Ready   int     `json:"replicas_ready"`
+	State   string  `json:"state"`
+}
+
 type DOApp struct {
 	ID   string `json:"id"`
 	Spec struct {
@@ -134,6 +150,14 @@ type DOApp struct {
 		Domains []struct {
 			Domain string `json:"domain"`
 		} `json:"domains"`
+		Services  []doComponent `json:"services,omitempty"`
+		Workers   []doComponent `json:"workers,omitempty"`
+		Jobs      []doComponent `json:"jobs,omitempty"`
+		Databases []struct {
+			Name    string `json:"name"`
+			Cluster string `json:"cluster_name"`
+			Engine  string `json:"engine"`
+		} `json:"databases,omitempty"`
 	} `json:"spec"`
 	LiveURL string `json:"live_url"`
 	Region  struct {
@@ -143,6 +167,7 @@ type DOApp struct {
 	InProgress *DODeployment `json:"in_progress_deployment"`
 	Pinned     *DODeployment `json:"pinned_deployment"`
 	Updated    time.Time     `json:"updated_at"`
+	Health     []doHealth    `json:"health"`
 }
 
 type DODatabase struct {
@@ -171,6 +196,9 @@ type doSync struct {
 	mu   sync.Mutex
 	data doData
 	run  sync.Mutex
+
+	health   map[string][]doHealth
+	healthAt time.Time
 }
 
 func (p *Panel) doClient(ctx context.Context) (doClient, error) {
@@ -236,6 +264,7 @@ func (p *Panel) refreshDO(ctx context.Context) error {
 		if e3 != nil {
 			next.Databases = append([]DODatabase{}, old.Databases...)
 		}
+		p.appHealth(ctx, c, next.Apps)
 		if err := errors.Join(e1, e2, e3); err != nil {
 			next.Error, _, _ = strings.Cut(err.Error(), "\n")
 		}
@@ -245,6 +274,42 @@ func (p *Panel) refreshDO(ctx context.Context) error {
 	p.do.mu.Unlock()
 	p.bus.publish("do", next.At)
 	return nil
+}
+
+// appHealth adds how each app is doing. That takes a request per app, so it is
+// asked for every five minutes only. An app without an answer shows none.
+func (p *Panel) appHealth(ctx context.Context, c doClient, apps []DOApp) {
+	if time.Since(p.do.healthAt) > 5*time.Minute || p.do.health == nil {
+		got := make([][]doHealth, len(apps))
+		slots := make(chan struct{}, 5)
+		var wg sync.WaitGroup
+		for i := range apps {
+			if apps[i].Active == nil {
+				continue
+			}
+			wg.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				got[i], _ = readHealth(ctx, c, apps[i].ID)
+			})
+		}
+		wg.Wait()
+		p.do.health, p.do.healthAt = map[string][]doHealth{}, time.Now()
+		for i := range apps {
+			p.do.health[apps[i].ID] = got[i]
+		}
+	}
+	for i := range apps {
+		apps[i].Health = append([]doHealth{}, p.do.health[apps[i].ID]...)
+	}
+}
+
+func readHealth(ctx context.Context, c doClient, id string) ([]doHealth, error) {
+	var h struct {
+		App struct{ Components []doHealth } `json:"app_health"`
+	}
+	err := c.do(ctx, "GET", "/v2/apps/"+id+"/health", nil, &h)
+	return append([]doHealth{}, h.App.Components...), err
 }
 
 func (p *Panel) handleDO(w http.ResponseWriter, r *http.Request, s *session) error {
@@ -300,6 +365,9 @@ func (p *Panel) handleDOApp(w http.ResponseWriter, r *http.Request, s *session) 
 	var deps struct{ Deployments []DODeployment }
 	if err := c.do(r.Context(), "GET", "/v2/apps/"+id+"/deployments?per_page=20", nil, &deps); err != nil {
 		return err
+	}
+	if app.App.Active != nil {
+		app.App.Health, _ = readHealth(r.Context(), c, id) // the page works without it
 	}
 	return reply(w, map[string]any{"app": app.App, "deployments": append([]DODeployment{}, deps.Deployments...)})
 }

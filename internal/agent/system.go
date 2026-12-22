@@ -2,12 +2,15 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -198,31 +201,29 @@ func (a *Agent) applySecurity(ctx context.Context, s wire.Security, emit func(an
 			return err
 		}
 	}
-	if err := timed(emit, "Firewall", func(line func(string)) error { return applyFirewall(ctx, s, line) }); err != nil {
+	ports := sshPorts(sshd(ctx))
+	if s.SSHPort == 0 {
+		s.SSHPort = cur.SSHPort
+	}
+	move := s.SSHPort != cur.SSHPort
+	open := ports
+	if move { // both, until the new one is known to work
+		if slices.ContainsFunc(listeners(ctx), func(l listener) bool { return l.port == s.SSHPort }) {
+			return fmt.Errorf("something else on this server already uses port %d", s.SSHPort)
+		}
+		open = append(slices.Clone(ports), s.SSHPort)
+	}
+	if err := timed(emit, "Firewall", func(line func(string)) error { return applyFirewall(ctx, s, open, line) }); err != nil {
 		return err
 	}
-	if s.SSHKeysOnly != cur.SSHKeysOnly {
-		if err := timed(emit, "SSH", func(line func(string)) error {
-			ch := fileChange{}
-			if s.SSHKeysOnly {
-				ch = fileChange{[]byte("# Managed by iwos-agent.\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n"), 0o644}
-			}
-			err := changeFiles(map[string]fileChange{sshdConf: ch}, func() error {
-				if _, err := run(ctx, "/usr/sbin/sshd", "-t"); err != nil {
-					return err
-				}
-				_, err := run(ctx, "systemctl", "try-reload-or-restart", "ssh")
-				return err
-			})
-			if err != nil {
-				return err
-			}
-			if now := sshd(ctx); s.SSHKeysOnly && (len(now["passwordauthentication"]) == 0 || now["passwordauthentication"][0] != "no") {
-				return errors.New("another SSH config file still allows passwords")
-			}
-			line("Changed. People who are signed in now stay signed in.")
-			return nil
-		}); err != nil {
+	if s.SSHKeysOnly != cur.SSHKeysOnly || move {
+		err := timed(emit, "SSH", func(line func(string)) error { return applySSH(ctx, s, move, line) })
+		if move {
+			// Closes the old port, or the new one if that didn't work.
+			err = errors.Join(err, timed(emit, "Firewall", func(line func(string)) error { return applyFirewall(ctx, s, sshPorts(sshd(ctx)), line) }))
+			a.refreshGuard(ctx)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -320,7 +321,7 @@ func ruleText(r []string) string {
 	return "ufw " + strings.Join(r[:len(r)-1], " ") + " '" + r[len(r)-1] + "'"
 }
 
-func applyFirewall(ctx context.Context, s wire.Security, line func(string)) error {
+func applyFirewall(ctx context.Context, s wire.Security, ports []int, line func(string)) error {
 	if !exists("/usr/sbin/ufw") {
 		return nil
 	}
@@ -331,7 +332,7 @@ func applyFirewall(ctx context.Context, s wire.Security, line func(string)) erro
 	}
 	want := map[string]bool{}
 	v6 := exists("/proc/net/if_inet6")
-	for _, r := range firewallRules(s, sshPorts(sshd(ctx)), exists(dovecotConf)) { // new rules first, so nothing is cut off in between
+	for _, r := range firewallRules(s, ports, exists(dovecotConf)) { // new rules first, so nothing is cut off in between
 		if !v6 && len(r) > 2 && r[1] == "from" && strings.Contains(r[2], ":") {
 			continue // ufw refuses these where IPv6 is off
 		}
@@ -357,6 +358,93 @@ func applyFirewall(ctx context.Context, s wire.Security, line func(string)) erro
 	}
 	line(fmt.Sprintf("On, with %d rules", len(ufwRules(ctx))))
 	return nil
+}
+
+var ownPort = regexp.MustCompile(`(?m)^Port ([0-9]+)$`)
+
+// applySSH writes the panel's part of sshd's settings and puts everything back
+// unless sshd then really answers the way it should.
+func applySSH(ctx context.Context, s wire.Security, move bool, line func(string)) error {
+	text := ""
+	if move || ownPort.MatchString(readFile(sshdConf)) {
+		text += fmt.Sprintf("Port %d\n", s.SSHPort)
+	}
+	if s.SSHKeysOnly {
+		text += "PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n"
+	}
+	ch := fileChange{}
+	if text != "" {
+		ch = fileChange{[]byte("# Managed by iwos-agent.\n" + text), 0o644}
+	}
+	err := changeFiles(map[string]fileChange{sshdConf: ch}, func() error {
+		if _, err := run(ctx, "/usr/sbin/sshd", "-t"); err != nil {
+			return err
+		}
+		now := sshd(ctx)
+		if s.SSHKeysOnly && (len(now["passwordauthentication"]) == 0 || now["passwordauthentication"][0] != "no") {
+			return errors.New("another SSH config file still allows passwords")
+		}
+		if !move {
+			return restartSSH(ctx, false)
+		}
+		if p := sshPorts(now); len(p) != 1 || p[0] != s.SSHPort {
+			return errors.New("another SSH config file on this server sets the port too, so change it there")
+		}
+		if err := restartSSH(ctx, true); err != nil {
+			return err
+		}
+		return sshAnswers(ctx, s.SSHPort)
+	})
+	if err != nil {
+		return errors.Join(err, restartSSH(ctx, move))
+	}
+	if move {
+		line(fmt.Sprintf("SSH now answers on port %d", s.SSHPort))
+	}
+	line("Changed. People who are signed in now stay signed in.")
+	return nil
+}
+
+// restartSSH makes sshd read its settings. On newer Ubuntu systemd holds the
+// port, and learns a new one from sshd's settings on a daemon-reload.
+func restartSSH(ctx context.Context, port bool) error {
+	if port && active(ctx, "ssh.socket") {
+		if _, err := run(ctx, "systemctl", "daemon-reload"); err != nil {
+			return err
+		}
+		_, err := run(ctx, "systemctl", "restart", "ssh.socket")
+		return errors.Join(err, reloadSSHD(ctx))
+	}
+	if port {
+		_, err := run(ctx, "systemctl", "try-restart", "ssh")
+		return err
+	}
+	return reloadSSHD(ctx)
+}
+
+func reloadSSHD(ctx context.Context) error {
+	_, err := run(ctx, "systemctl", "try-reload-or-restart", "ssh")
+	return err
+}
+
+func sshAnswers(ctx context.Context, port int) error {
+	for range 20 {
+		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second); err == nil {
+			_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+			b := make([]byte, 4)
+			_, err := io.ReadFull(c, b)
+			c.Close()
+			if err == nil && string(b) == "SSH-" {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("SSH didn't answer on port %d, so it stays where it was", port)
 }
 
 func setSwap(ctx context.Context, mb int) error {
@@ -403,8 +491,12 @@ func (a *Agent) pending() string { return a.file("update-pending") }
 // update replaces the running agent. If the new one can't reach the panel
 // within three minutes, a timer that doesn't depend on it puts the old one back.
 func (a *Agent) update(ctx context.Context, u wire.AgentUpdate) error {
-	if len(u.SHA256) != 64 {
-		return errors.New("bad update")
+	key, err := base64.StdEncoding.DecodeString(a.ReleaseKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return errors.New("this agent was built without a release key, so it can't tell which updates are genuine; build it with make agent and attach the server again")
+	}
+	if len(u.SHA256) != 64 || !ed25519.Verify(key, wire.ReleaseText(u.Version, runtime.GOARCH, u.SHA256), u.Sig) {
+		return errors.New("the new agent isn't signed with the release key this one trusts, so it stays as it is")
 	}
 	var cfg config
 	if err := json.Unmarshal([]byte(readFile(a.file("config.json"))), &cfg); err != nil {

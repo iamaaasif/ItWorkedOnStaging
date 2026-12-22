@@ -230,7 +230,7 @@ func launch(t *testing.T, host, server string, extra ...string) (e *env, start, 
 	start = func() {
 		panel = exec.Command(root + "/bin/iwos-panel")
 		panel.Env = append(os.Environ(), "IWOS_DATA="+data, "IWOS_LISTEN=127.0.0.1:18080", "IWOS_AGENT_LISTEN=:18443", "IWOS_AGENT_HOST="+host,
-			"IWOS_AGENT_DIR="+root+"/bin", "IWOS_TEST=1")
+			"IWOS_AGENT_DIR="+root+"/bin", "IWOS_TEST=1", "IWOS_ALLOW=127.0.0.1")
 		panel.Env = append(panel.Env, extra...)
 		panel.Stderr = logFile
 		if err := panel.Start(); err != nil {
