@@ -81,11 +81,11 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
     </>}>
       {!data ? <Loading error={error} retry={reload} /> : <>
         <p className="mu sm pad" style={{ paddingBottom: 4 }}>{hint} Secrets are encrypted, and hidden after saving.</p>
-        <div className="scroll"><table style={{ minWidth: 640 }}>
+        <div className="scroll"><table className="env">
           <thead><tr><th style={{ width: '30%' }}>Name</th><th>Value</th><th style={{ width: 90 }}>Secret</th><th style={{ width: 90 }} /></tr></thead>
           <tbody>
             {data.shared.filter((v) => !own.has(v.key)).map((v) => (
-              <tr key={'s' + v.key}><td className="mono wrap">{v.key}</td><td className="mono mu wrap">{v.secret ? '••••••••••••' : v.value}</td><td className="mu sm">{v.secret ? 'Yes' : ''}</td><td><span className="chip">Shared</span></td></tr>
+              <tr key={'s' + v.key}><td className="mono wrap">{v.key}</td><td className="mono mu wrap pre">{v.secret ? '••••••••••••' : v.value}</td><td className="mu sm">{v.secret ? 'Yes' : ''}</td><td><span className="chip">Shared</span></td></tr>
             ))}
             {rows.map((r) => {
               const locked = !!r.was?.secret && !r.touched
@@ -93,7 +93,7 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
                 <tr key={r.id} style={r.gone ? { opacity: 0.5 } : undefined}>
                   <td>{r.was ? <span className="mono wrap" style={r.gone ? { textDecoration: 'line-through' } : undefined}>{r.key}</span>
                     : <input className="inp mono" aria-label="Name" placeholder="NAME" value={r.key} spellCheck={false} onChange={(e) => { const key = e.target.value.trim(); patch(r.id, { key, secret: r.touched ? r.secret : secretish.test(key) }) }} />}</td>
-                  <td><input className="inp mono" aria-label={`Value of ${r.key || 'the new variable'}`} spellCheck={false} autoComplete="off" disabled={r.gone}
+                  <td><textarea className="inp value" rows={Math.min(8, (locked ? shown?.[r.key] ?? '' : r.value).split('\n').length)} aria-label={`Value of ${r.key || 'the new variable'}`} spellCheck={false} autoComplete="off" disabled={r.gone}
                     value={locked ? shown?.[r.key] ?? '' : r.value} placeholder={locked ? '•••••••••••• (type to replace)' : ''}
                     onChange={(e) => patch(r.id, { value: e.target.value, touched: true })} /></td>
                   <td><input type="checkbox" aria-label={`${r.key || 'New variable'} is a secret`} checked={r.secret} disabled={locked || r.gone} onChange={(e) => patch(r.id, { secret: e.target.checked, touched: true })} /></td>

@@ -155,7 +155,7 @@ type Release struct {
 	Commit  string `json:"commit"`
 	Subject string `json:"subject"`
 	By      string `json:"by"`
-	Status  string `json:"status"` // running, ok, failed
+	Status  string `json:"status"` // running, ok, failed; on App.Last also superseded, for a failure followed by a rollback
 	Error   string `json:"error"`
 	At      int64  `json:"at"`
 	Ms      int64  `json:"ms"`
@@ -181,7 +181,9 @@ func (p *Panel) apps(ctx context.Context, where string, args ...any) ([]App, err
 		}
 		return json.Unmarshal([]byte(spec), &a.Spec)
 	}, `SELECT a.id,a.name,a.product_id,p.name,a.server_id,s.name,a.environment,a.spec,a.deploy_key,a.live,a.protected,a.env_pending,a.created_at,a.deleted_at,
-		l.number,l.job_id,l.commit_id,l.subject,l.by,l.status,l.error,l.at,l.ms
+		l.number,l.job_id,l.commit_id,l.subject,l.by,
+		CASE WHEN l.status='failed' AND EXISTS(SELECT 1 FROM jobs WHERE app_id=a.id AND id>l.job_id AND kind='rollback' AND status='ok') THEN 'superseded' ELSE l.status END,
+		l.error,l.at,l.ms
 		FROM apps a JOIN products p ON p.id=a.product_id JOIN servers s ON s.id=a.server_id
 		LEFT JOIN releases l ON l.app_id=a.id AND l.number=(SELECT max(number) FROM releases WHERE app_id=a.id)
 		WHERE `+where+` ORDER BY a.name`, args...)

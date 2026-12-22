@@ -210,10 +210,8 @@ func TestEverything(t *testing.T) {
 	docker(t, "build", "-q", "-t", "iwos-e2e", ".")
 	_ = exec.Command("docker", "rm", "-f", box).Run()
 	docker(t, "run", "-d", "--name", box, "--privileged", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "--tmpfs", "/run", "--tmpfs", "/tmp", "iwos-e2e")
-	keep := os.Getenv("IWOS_KEEP") != "" // leave everything up to look around
-	if !keep {
-		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", box).Run() })
-	}
+	keep := os.Getenv("IWOS_KEEP") != "" // hold everything up to look around, see the end
+	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", box).Run() })
 	host := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}", box)
 
 	data := os.Getenv("IWOS_KEEP")
@@ -237,9 +235,7 @@ func TestEverything(t *testing.T) {
 	}
 	stop := func() { _ = panel.Process.Signal(os.Interrupt); _ = panel.Wait() }
 	start()
-	if !keep {
-		t.Cleanup(stop)
-	}
+	t.Cleanup(func() { stop() })
 	t.Cleanup(func() {
 		if t.Failed() {
 			b, _ := os.ReadFile(logFile.Name())
@@ -513,7 +509,11 @@ func TestEverything(t *testing.T) {
 	e.ok("POST", "/api/do/apps/a-1/rollback", map[string]string{"deployment": "d-1"})
 	e.refused("POST", "/api/do/apps/a-1/rollback", map[string]string{"deployment": "d-0"}, "too old")
 
-	if keep {
+	if keep { // until someone creates a file named stop in the data folder
+		t.Logf("panel is up at %s, data in %s", e.base, data)
+		for !exists(filepath.Join(data, "stop")) {
+			time.Sleep(time.Second)
+		}
 		return
 	}
 
@@ -548,6 +548,8 @@ func TestEverything(t *testing.T) {
 		t.Fatal("audit log holds a secret")
 	}
 }
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // fakeDO stands in for DigitalOcean's API and fails the test on any DELETE.
 func fakeDO(t *testing.T) string {

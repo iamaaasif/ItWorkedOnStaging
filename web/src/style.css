@@ -79,6 +79,9 @@ a.card:hover { text-decoration: none; border-color: var(--mu) }
 .wrap { overflow-wrap: anywhere }
 .inp { min-height: 34px; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--bd); background: var(--bg); color: var(--fg); font: 13px 'Inter Variable', sans-serif; width: 100% }
 .inp.mono, textarea.inp { font-family: var(--mono); font-size: 12px }
+.value { display: block; resize: vertical; white-space: pre; overflow: auto; field-sizing: content; max-height: 220px }
+.pre { white-space: pre-wrap }
+.env { min-width: 640px }
 .inp:disabled { opacity: .6 }
 .bar { height: 5px; border-radius: 3px; background: var(--pn2); overflow: hidden }
 .bar i { display: block; height: 100%; background: var(--ok) }
@@ -133,5 +136,12 @@ td.end { text-align: right }
   .side.open { display: flex } .menu-btn { display: inline-flex }
   .page { padding: 16px } .top { padding: 10px 16px }
   .btn, .nav, .inp { min-height: 40px }
+  .keys { display: none }
+  .cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)) }
+  /* One variable per block instead of a sideways scroll. */
+  .env { min-width: 0 } .env thead { display: none }
+  .env tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; border-bottom: 1px solid var(--bd) }
+  .env td:has(> [type=checkbox])::before { content: 'Secret'; margin-right: 6px; color: var(--mu); font-size: 12px }
+  .env td { border: 0; padding: 6px 12px } .env td:nth-child(2) { grid-column: 1 / -1; grid-row: 2 }
 }
 @media (prefers-reduced-motion: reduce) { .dot.run { animation: none } }

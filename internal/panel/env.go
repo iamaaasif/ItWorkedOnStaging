@@ -154,7 +154,7 @@ func (p *Panel) handleEnvReveal(w http.ResponseWriter, r *http.Request, s *sessi
 			out[k] = v.Value
 		}
 	}
-	p.log(r, s, "env.reveal", sc.label, fmt.Sprintf("%d secrets", len(out)))
+	p.log(r, s, "env.reveal", sc.label, "values shown: "+strconv.Itoa(len(out)))
 	return reply(w, out)
 }
 

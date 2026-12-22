@@ -80,7 +80,7 @@ function Frame({ version }: { version: string }) {
           <button className="btn menu-btn" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="menu" /></button>
           <b className="grow">{title}</b>
           <span className="chip"><span className={`dot ${!live ? 'er' : on < all ? 'wa' : 'ok'}`} />{live ? `${on} of ${all} online` : 'Reconnecting…'}</span>
-          <button className="btn" aria-label="Search or jump" onClick={() => setPalette(true)}><Icon name="search" size={15} /><span className="mono mu">Ctrl K</span></button>
+          <button className="btn" aria-label="Search or jump" onClick={() => setPalette(true)}><Icon name="search" size={15} /><span className="mono mu keys">Ctrl K</span></button>
           <button className="btn" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} onClick={() => { const t = theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); setTheme(t) }}><Icon name="moon" size={15} /></button>
         </div>
         <div className="page">{page(path)}</div>
