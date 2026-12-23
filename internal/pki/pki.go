@@ -134,6 +134,22 @@ func (ca *CA) SignAgent(csrPEM []byte, serverID string) (certPEM []byte, serialH
 	return EncodeCert(der), t.SerialNumber.Text(16), nil
 }
 
+// Nobody makes a certificate that no name fits, for a server that has to show
+// something before it can say no.
+func Nobody() (certPEM, keyPEM []byte, err error) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	t := &x509.Certificate{SerialNumber: serial(), Subject: pkix.Name{CommonName: "nobody.invalid"}, NotBefore: time.Now().Add(-24 * time.Hour), NotAfter: time.Now().AddDate(30, 0, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, t, t, &k.PublicKey, k)
+	if err != nil {
+		return nil, nil, err
+	}
+	kb, err := x509.MarshalPKCS8PrivateKey(k)
+	return EncodeCert(der), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}), err
+}
+
 // NewAgentKey makes a key pair and a signing request on the server itself, so
 // the private key never travels.
 func NewAgentKey() (keyPEM, csrPEM []byte, err error) {

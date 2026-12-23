@@ -167,10 +167,13 @@ func dbEnv(d wire.Database) []wire.EnvVar {
 	return []wire.EnvVar{{Key: "DB_HOST", Value: "127.0.0.1"}, {Key: "DB_PORT", Value: "3306"}, {Key: "DB_NAME", Value: d.Name}, {Key: "DB_USER", Value: d.User}, {Key: "DB_PASSWORD", Value: d.Password}}
 }
 
+// boxPHP is the version that this Ubuntu ships, so nothing comes from elsewhere.
+var boxPHP = map[bool]string{true: "8.1", false: "8.3"}[strings.Contains(readFile("/etc/os-release"), `VERSION_ID="22.04"`)]
+
 func TestStack(t *testing.T) {
 	b := newBox(t)
 	var s wire.Stack
-	b.must(wire.OpStackInstall, wire.Stack{Nginx: true, PHP: []string{"8.3"}, MariaDB: true, Redis: true}, &s)
+	b.must(wire.OpStackInstall, wire.Stack{Nginx: true, PHP: []string{boxPHP}, MariaDB: true, Redis: true}, &s)
 	if !s.Nginx || !s.MariaDB || !s.Redis || len(s.PHP) != 1 {
 		t.Fatalf("%+v", s)
 	}
@@ -180,7 +183,7 @@ func TestWordPress(t *testing.T) {
 	b := newBox(t)
 	b.clean("blog", "blog-copy")
 	b.sh("rm -rf /tmp/restic-lock; systemctl restart s3") // an empty store
-	spec := wire.AppSpec{Name: "blog", Kind: wire.KindWordPress, PHP: "8.3", Port: 4200, MemoryMB: 512}
+	spec := wire.AppSpec{Name: "blog", Kind: wire.KindWordPress, PHP: boxPHP, Port: 4200, MemoryMB: 512}
 	d := db("blog")
 	env := append(dbEnv(d), wire.EnvVar{Key: "MY_SETTING", Value: `it's "quoted" $HOME \ ok`}, wire.EnvVar{Key: "WP_DEBUG", Value: "false"})
 	b.must(wire.OpAppProvision, spec, nil)
@@ -261,6 +264,15 @@ func TestWordPress(t *testing.T) {
 	if body := b.sh("curl -fsS -u me:pw -H 'Host: copy.test' http://127.0.0.1/"); !strings.Contains(body, "http://copy.test") || strings.Contains(body, "http://blog.test") {
 		t.Fatal("the copy still points to the original")
 	}
+	// Reloading Nginx doesn't cut off the pages it is sending.
+	if out := b.sh("for i in $(seq 20); do systemctl reload nginx; curl -sS -H 'Host: blog.test' http://127.0.0.1/ 2>&1 | grep -q '</html>' || echo cut; done"); out != "" {
+		t.Errorf("reloading Nginx cut off pages: %s", out)
+	}
+	// A page that is still being made survives a reload of PHP.
+	b.sh("echo '<?php usleep(3000000); echo \"slow but whole\";' > /srv/iwos/apps/blog/shared/public/slow.php; chown iwos-blog: /srv/iwos/apps/blog/shared/public/slow.php")
+	if out := b.sh("(sleep 1; systemctl reload php" + boxPHP + "-fpm) & curl -sS -H 'Host: blog.test' http://127.0.0.1/slow.php 2>&1; wait"); out != "slow but whole" {
+		t.Errorf("a reload cut off a page: %q", out)
+	}
 	if strings.Contains(b.sh("cat /srv/iwos/apps/blog-copy/shared/public/wp-config.php"), "/apps/blog/") {
 		t.Fatal("the copy uses the original's database")
 	}
@@ -314,7 +326,7 @@ X
 echo '<h1>static page</h1>' > dist/index.html; echo 'about us' > dist/about.html
 git init -q -b main . && git config user.email t@example.com && git config user.name T && git add . && git commit -qm one
 rm -rf /srv/git && mkdir -p /srv/git && git clone -q --bare . /srv/git/site.git && (id git || useradd -m git) && chown -R git:git /srv/git && mkdir -p /home/git/.ssh && chown -R git:git /home/git`)
-	for _, s := range []wire.AppSpec{{Name: "shop", Kind: wire.KindPHP, PHP: "8.3", Public: "public", Install: "php -v >/dev/null", Cron: []wire.Cron{{When: "* * * * *", Command: `echo "ran as $(whoami) with $TOKEN 100%" > cron-ran`}}}, {Name: "docs", Kind: wire.KindStatic, Public: "dist"}} {
+	for _, s := range []wire.AppSpec{{Name: "shop", Kind: wire.KindPHP, PHP: boxPHP, Public: "public", Install: "php -v >/dev/null", Cron: []wire.Cron{{When: "* * * * *", Command: `echo "ran as $(whoami) with $TOKEN 100%" > cron-ran`}}}, {Name: "docs", Kind: wire.KindStatic, Public: "dist"}} {
 		s.Repo, s.Branch, s.Port, s.MemoryMB = "git@127.0.0.1:/srv/git/site.git", "main", map[string]int{"shop": 4210, "docs": 4212}[s.Name], 256
 		var p wire.ProvisionResult
 		b.must(wire.OpAppProvision, s, &p)
@@ -336,6 +348,9 @@ rm -rf /srv/git && mkdir -p /srv/git && git clone -q --bare . /srv/git/site.git 
 	b.must(wire.OpSiteApply, wire.Site{Host: "go.test", Kind: "redirect", Redirect: "https://shop.test/", KeepPath: true, Cert: cert, Key: key}, nil)
 	if out := b.sh("curl -sk --resolve go.test:443:127.0.0.1 -o /dev/null -w '%{http_code} %{redirect_url}' https://go.test/a?b=1"); out != "301 https://shop.test/a?b=1" {
 		t.Fatal(out)
+	}
+	if out := b.sh("curl -sk --resolve nobody.test:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://nobody.test/ || true"); out != "000" {
+		t.Errorf("a name nobody set up answers over HTTPS: %s", out)
 	}
 	if out := b.sh("curl -s -H 'Host: go.test' -o /dev/null -w '%{redirect_url}' http://127.0.0.1/x"); out != "https://go.test/x" {
 		t.Fatal(out)
@@ -393,7 +408,11 @@ func TestSecurity(t *testing.T) {
 		_, err := run(context.Background(), "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/"+port+"; read -t 3 -N 4 x <&3; [ \"$x\" = SSH- ]")
 		return err == nil
 	}
-	for _, how := range []string{"systemctl stop ssh; systemctl enable --now ssh.socket", "systemctl disable --now ssh.socket; systemctl enable --now ssh"} {
+	hows := []string{"systemctl stop ssh; systemctl enable --now ssh.socket", "systemctl disable --now ssh.socket; systemctl enable --now ssh"}
+	if boxPHP == "8.1" { // its socket doesn't read sshd's settings, and nobody uses it
+		hows = hows[1:]
+	}
+	for _, how := range hows {
 		b.sh(how + "; sleep 1")
 		if !answers("22") {
 			t.Fatal("SSH isn't there to begin with")
@@ -863,6 +882,6 @@ systemctl daemon-reload && systemctl start fake-api && systemd-run -q --unit=fak
 		b.refused(op, map[string]any{}, "watch-only")
 	}
 	b.must(wire.OpModeSet, wire.Mode{Mode: wire.ModeManage}, nil)
-	spec := wire.AppSpec{Name: "blog", Kind: wire.KindWordPress, PHP: "8.3", Port: 4200, MemoryMB: 512}
+	spec := wire.AppSpec{Name: "blog", Kind: wire.KindWordPress, PHP: boxPHP, Port: 4200, MemoryMB: 512}
 	b.refused(wire.OpSiteApply, wire.Site{Host: "www.api.example", Kind: "app", App: &spec}, "the panel didn't write")
 }

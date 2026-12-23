@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
 
+	"github.com/iamaaasif/ItWorkedOnStaging/internal/pki"
 	"github.com/iamaaasif/ItWorkedOnStaging/internal/wire"
 )
 
@@ -408,7 +410,11 @@ php_admin_value[session.save_path] = %[4]s/tmp
 	if err := writeAtomic(file, []byte(text), 0o644, 0, 0); err != nil {
 		return err
 	}
-	_, err := run(ctx, "/usr/sbin/php-fpm"+s.PHP, "-t")
+	// Without this, every reload cuts off the pages PHP is still working on, on all sites. New visitors wait meanwhile, so not for long.
+	err := writeAtomic("/etc/php/"+s.PHP+"/fpm/pool.d/00-iwos.conf", []byte("; Managed by ItWorkedOnStaging.\n[global]\nprocess_control_timeout = 10s\n"), 0o644, 0, 0)
+	if err == nil {
+		_, err = run(ctx, "/usr/sbin/php-fpm"+s.PHP, "-t")
+	}
 	if err == nil {
 		_, err = run(ctx, "systemctl", "reload-or-restart", phpService(s.PHP))
 	}
@@ -717,6 +723,11 @@ server {
     ssl_session_cache shared:iwos:10m;
     ssl_session_tickets off;
 {{.RealIP}}{{end}}    server_tokens off;
+    # With the small default buffers, Nginx 1.18 (Ubuntu 22.04) cuts off longer pages whenever it reloads.
+    fastcgi_buffer_size 16k;
+    fastcgi_buffers 16 16k;
+    proxy_buffer_size 16k;
+    proxy_buffers 16 16k;
     client_max_body_size 64m;
     access_log /var/log/nginx/{{.Log}}.access.log;
     error_log /var/log/nginx/{{.Log}}.error.log;
@@ -903,7 +914,16 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 		if exists("/proc/net/if_inet6") {
 			v6 = " listen [::]:443 ssl default_server;"
 		}
-		files[nginxConf+"/iwos-default.conf"] = fileChange{[]byte("server { listen 443 ssl default_server;" + v6 + " ssl_reject_handshake on; }\n"), 0o644}
+		no := " ssl_reject_handshake on;"
+		if !nginxAtLeast(ctx, 1, 19, 4) { // Ubuntu 22.04 has 1.18, which can only hang up after the handshake
+			cert, key, err := pki.Nobody()
+			if err != nil {
+				return err
+			}
+			files[nginxDir+"/nobody.crt"], files[nginxDir+"/nobody.key"] = fileChange{cert, 0o644}, fileChange{key, 0o600}
+			no = " ssl_certificate " + nginxDir + "/nobody.crt; ssl_certificate_key " + nginxDir + "/nobody.key; return 444;"
+		}
+		files[nginxConf+"/iwos-default.conf"] = fileChange{[]byte("server { listen 443 ssl default_server;" + v6 + no + " }\n"), 0o644}
 	}
 	if s.AuthUser != "" {
 		// Bcrypt hashes; nginx workers, not root, read this file.
@@ -919,6 +939,19 @@ func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 	}
 	a.refreshGuard(ctx)
 	return nil
+}
+
+func nginxAtLeast(ctx context.Context, want ...int) bool {
+	out, _ := exec.CommandContext(ctx, "nginx", "-v").CombinedOutput()
+	m := regexp.MustCompile(`nginx/(\d+)\.(\d+)\.(\d+)`).FindStringSubmatch(string(out))
+	if m == nil {
+		return false
+	}
+	have := make([]int, 3)
+	for i := range have {
+		have[i], _ = strconv.Atoi(m[i+1])
+	}
+	return slices.Compare(have, want) >= 0
 }
 
 var reDefaultTLS = regexp.MustCompile(`listen [^;]*443[^;]*default_server`)

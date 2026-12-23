@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Runs the agent's own tests inside a throwaway Ubuntu container with systemd.
-# Usage: test/box.sh [test name pattern]. BOX_KEEP=1 leaves the container up and
+# Usage: test/box.sh [test name pattern]. UBUNTU=22.04 picks the older one. BOX_KEEP=1 leaves the container up and
 # reuses it, which skips the package installs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-name=iwos-box
+ubuntu=${UBUNTU:-24.04}
+name=iwos-box-$ubuntu
 mkdir -p bin
 CGO_ENABLED=0 go test -c -tags box -o bin/box.test ./internal/agent
 (cd test/helpers && CGO_ENABLED=0 go build -o ../../bin/helpers .)
-docker build -q -t iwos-e2e test/e2e >/dev/null
+docker build -q -t iwos-e2e:$ubuntu --build-arg UBUNTU=$ubuntu test/e2e >/dev/null
 if ! docker inspect "$name" >/dev/null 2>&1; then
-  docker run -d --name "$name" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run iwos-e2e >/dev/null
+  docker run -d --name "$name" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run iwos-e2e:$ubuntu >/dev/null
   sleep 3
   if [ -n "${BOX_CA:-}" ]; then # a proxy's certificates, for networks that need them
     for f in "$BOX_CA"/*.crt; do docker cp -q "$f" "$name:/usr/local/share/ca-certificates/"; done
