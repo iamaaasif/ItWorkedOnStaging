@@ -91,7 +91,17 @@ Setup asks for the address and who may open the panel, gets a Let's Encrypt cert
 
 Once: make a key with `openssl rand -base64 32`, keep a copy in a password manager, and add it to this repository as the Actions secret `IWOS_RELEASE_KEY`. Then for each version: Actions, Release, Run workflow, and enter a number such as `1.0.0`. The packages are as private as the repository.
 
-To build them yourself (Go 1.27, Node 22 or newer): `make deb VERSION=1.0.0`, and find them in `dist/`.
+**Without GitHub Actions**, on any Ubuntu 22.04 or 24.04 computer with an Intel or AMD processor and 2 GB of memory:
+
+    sudo apt install -y curl ca-certificates unzip xz-utils
+    bash release.sh 1.0.0
+
+It downloads Go and Node into a temporary folder, builds, asks for the same release key (it stays invisible and isn't kept), and leaves the packages in `dist/`. Then either:
+
+- copy the `.deb` and its `.sig` to the panel's server, side by side, and run `sudo iwos-panel update --file iwos-panel_1.0.1_amd64.deb`; or
+- publish them by hand, so that plain `sudo iwos-panel update` finds them: on GitHub, Releases, Draft a new release, tag `v1.0.1`, and attach every file in `dist/`.
+
+With Go 1.27 and Node 22 or newer installed, `make deb VERSION=1.0.0` does the same, with the key in `~/.config/iwos/release.key`.
 
 ### Who can reach the dashboard
 
