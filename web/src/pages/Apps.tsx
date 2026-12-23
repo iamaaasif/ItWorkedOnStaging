@@ -14,6 +14,7 @@ const direct = (s: Spec) => !isNode(s) && !s.repo
 export const kindWord = (s: Spec) => (s.kind === 'wordpress' ? `WordPress, PHP ${s.php}` : s.kind === 'php' ? `PHP ${s.php}` : s.kind === 'static' ? 'Static site' : `Node ${s.node}`)
 
 function appTone(a: App): ['ok' | 'wa' | 'er' | 'run' | '', string] {
+  if (direct(a.spec) && a.setupError) return ['er', 'Setup failed']
   if (direct(a.spec)) return a.deployKey ? ['ok', 'Set up'] : ['', 'Not set up yet']
   if (a.last?.status === 'running') return ['run', 'Deploying']
   if (a.last?.status === 'failed') return ['er', a.live ? `Deploy failed, ${a.live} still live` : 'Deploy failed']
@@ -223,6 +224,7 @@ export function AppPage({ id, tab }: { id: number; tab: string }) {
       </div>
       {data.statusError && <div className="note wa">{data.statusError}</div>}
       {!a.deployKey && !a.live && <div className="note wa row between"><span>The server hasn't prepared this app yet.</span><button className="btn sm" onClick={() => job('provision')}>Try again</button></div>}
+      {direct(a.spec) && a.setupError && <div className="note er">The setup didn't finish: {a.setupError}. If the domain is what failed, try it again on the Domains page. Otherwise move this app to the trash and create it again under another name.</div>}
       {a.envPending && <div className="note wa row between"><span>Env var changes are saved but not running yet.</span><button className="btn sm" onClick={() => job('restart')}>Apply now</button></div>}
       <nav className="tabs" aria-label="App sections">{tabs.map(([k, l]) => <Link key={k} href={`/apps/${id}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
       {tab === '' && flat && <DomainList app={a} />}

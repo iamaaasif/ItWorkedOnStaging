@@ -24,7 +24,7 @@ export interface Spec {
 export interface Release { number: number; name: string; jobId: number; commit: string; subject: string; by: string; status: string; error: string; at: number; ms: number }
 export interface App {
   id: number; name: string; productId: number; product: string; serverId: string; server: string; environment: Env; spec: Spec
-  deployKey: string; live: string; protected: boolean; envPending: boolean; created: number; deleted: number; last: Release | null; tags: string[]
+  deployKey: string; live: string; protected: boolean; envPending: boolean; setupError: string; created: number; deleted: number; last: Release | null; tags: string[]
 }
 export interface AppStatus { state: string; release: string; port: number; node: string; memory: number; since: string; restarts: number; releases: string[] }
 export interface Product { id: number; name: string; about: string; apps: App[] }

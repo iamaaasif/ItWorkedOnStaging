@@ -145,6 +145,7 @@ type App struct {
 	Live        string       `json:"live"`
 	Protected   bool         `json:"protected"`
 	EnvPending  bool         `json:"envPending"`
+	SetupError  string       `json:"setupError"` // why the first setup stopped, while that still matters
 	Created     int64        `json:"created"`
 	Deleted     int64        `json:"deleted"`
 	Last        *Release     `json:"last"`
@@ -175,7 +176,7 @@ func (p *Panel) apps(ctx context.Context, where string, args ...any) ([]App, err
 		var commit, subject, by, status, errText sql.NullString
 		var at, ms, job sql.NullInt64
 		if err := r.Scan(&a.ID, &a.Name, &a.ProductID, &a.Product, &a.ServerID, &a.Server, &a.Environment, &spec, &a.DeployKey, &a.Live,
-			&a.Protected, &a.EnvPending, &a.Created, &a.Deleted, &num, &job, &commit, &subject, &by, &status, &errText, &at, &ms); err != nil {
+			&a.Protected, &a.EnvPending, &a.Created, &a.Deleted, &a.SetupError, &num, &job, &commit, &subject, &by, &status, &errText, &at, &ms); err != nil {
 			return err
 		}
 		if num.Valid {
@@ -184,6 +185,8 @@ func (p *Panel) apps(ctx context.Context, where string, args ...any) ([]App, err
 		}
 		return json.Unmarshal([]byte(spec), &a.Spec)
 	}, `SELECT a.id,a.name,a.product_id,p.name,a.server_id,s.name,a.environment,a.spec,a.deploy_key,a.live,a.protected,a.env_pending,a.created_at,a.deleted_at,
+		CASE WHEN EXISTS(SELECT 1 FROM domains WHERE app_id=a.id AND status='active') THEN '' ELSE coalesce((SELECT CASE WHEN status IN ('ok','running') THEN '' ELSE error END
+			FROM jobs WHERE app_id=a.id AND kind='setup' AND title LIKE 'Set up %' ORDER BY id DESC LIMIT 1),'') END,
 		l.number,l.job_id,l.commit_id,l.subject,l.by,
 		CASE WHEN l.status='failed' AND EXISTS(SELECT 1 FROM jobs WHERE app_id=a.id AND id>l.job_id AND kind='rollback' AND status='ok') THEN 'superseded' ELSE l.status END,
 		l.error,l.at,l.ms
