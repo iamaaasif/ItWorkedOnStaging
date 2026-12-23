@@ -167,10 +167,17 @@ func (r Restic) Stream(ctx context.Context, w io.Writer, args ...string) error {
 
 // Open makes sure the repository exists and that the password fits it.
 func (r Restic) Open(ctx context.Context) error {
+	// Restic itself would keep trying for 15 minutes when the storage doesn't answer.
+	whole := ctx
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	var t tail
 	cmd := r.cmd(ctx, "cat", "config")
 	cmd.Stderr = &t
 	err := cmd.Run()
+	if err != nil && ctx.Err() != nil && whole.Err() == nil {
+		return errors.New("the backup storage didn't answer for 2 minutes")
+	}
 	switch code(err) {
 	case 10: // no repository there yet
 		_, err := r.Output(ctx, "init")

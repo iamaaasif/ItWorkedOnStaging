@@ -14,6 +14,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -95,6 +96,9 @@ func (p *Panel) fail(w http.ResponseWriter, r *http.Request, err error) {
 		code, msg = he.code, he.msg
 	case errors.As(err, &ae):
 		code, msg = http.StatusBadGateway, ae.Error()
+	case errors.Is(err, syscall.ENOSPC) || strings.Contains(err.Error(), "database or disk is full"):
+		code, msg = http.StatusInsufficientStorage, "The disk of the panel's own server is full, so nothing can be saved. Free some space there and try again."
+		p.Log.Error("disk full", "path", r.URL.Path, "err", err)
 	default:
 		p.Log.Error("request failed", "path", r.URL.Path, "err", err)
 	}

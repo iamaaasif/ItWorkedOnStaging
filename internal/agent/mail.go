@@ -63,6 +63,7 @@ func (a *Agent) applyMail(ctx context.Context, m wire.MailSetup, emit func(any) 
 		a.refreshGuard(ctx)
 		return out, a.openMail(ctx)
 	}
+	a.roomyMemory(ctx, emit)
 	if err := timed(emit, "Packages", func(line func(string)) error { return mailPackages(ctx, m.Server != nil, line) }); err != nil {
 		return nil, err
 	}

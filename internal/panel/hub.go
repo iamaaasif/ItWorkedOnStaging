@@ -95,6 +95,9 @@ func (p *Panel) call(ctx context.Context, server, op string, in, out any, chunk 
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
+	if errors.Is(err, wire.ErrClosed) {
+		return userErr(http.StatusBadGateway, "The connection to the server was lost in the middle of this. Its apps keep running. Try again once it is back online.")
+	}
 	return &agentError{err}
 }
 

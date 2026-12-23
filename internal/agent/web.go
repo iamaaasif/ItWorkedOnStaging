@@ -81,6 +81,7 @@ func (a *Agent) installStack(ctx context.Context, want wire.Stack, emit func(any
 	if w := otherWeb(listeners(ctx)); w != "" && (want.Nginx || len(want.PHP) > 0) && !have.Nginx {
 		return nil, errors.New(w + " already serves the web on this server, and Nginx would fight it for the same ports")
 	}
+	a.roomyMemory(ctx, emit)
 	if err := timed(emit, "Package lists", func(line func(string)) error { return apt(ctx, line, "update") }); err != nil {
 		return nil, err
 	}

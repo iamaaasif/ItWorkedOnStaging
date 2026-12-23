@@ -38,6 +38,7 @@ type env struct {
 	base, cookie string
 	secret       []byte
 	data         string
+	kill         func() // as a crash or a power cut would
 }
 
 func (e *env) sh(script string) string {
@@ -238,6 +239,7 @@ func launch(t *testing.T, host, server string, extra ...string) (e *env, start, 
 		}
 		eventually(t, "panel", up)
 	}
+	e.kill = func() { _ = panel.Process.Kill(); _ = panel.Wait() }
 	stop = func() { _ = panel.Process.Signal(os.Interrupt); _ = panel.Wait() }
 	t.Cleanup(func() {
 		if t.Failed() {

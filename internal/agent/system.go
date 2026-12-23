@@ -240,6 +240,7 @@ func (a *Agent) applySecurity(ctx context.Context, s wire.Security, emit func(an
 			return err
 		}
 		if s.SwapMB != cur.SwapMB {
+			_ = writeAtomic(a.file("swap-offered"), nil, 0o600, 0, 0)
 			if err := setSwap(ctx, s.SwapMB); err != nil {
 				return err
 			}
@@ -445,6 +446,48 @@ func sshAnswers(ctx context.Context, port int) error {
 		}
 	}
 	return fmt.Errorf("SSH didn't answer on port %d, so it stays where it was", port)
+}
+
+// roomyMemory gives a small server without any swap a swap file, before
+// something heavy starts: installs and builds don't fit in 512 MB otherwise,
+// and without swap the kernel stops a random program. It does so once, so
+// taking the swap away again in the settings is final.
+func (a *Agent) roomyMemory(ctx context.Context, emit func(any) error) {
+	a.swapMu.Lock()
+	defer a.swapMu.Unlock()
+	mark := a.file("swap-offered")
+	if ram, swap := memoryMB(); ram == 0 || ram > 1500 || swap > 0 || exists(mark) || a.mode() == wire.ModeWatch {
+		return
+	}
+	const mb = 2048
+	if free, err := diskFree("/"); err != nil || free < (mb+2048)<<20 {
+		return // it needs that room itself
+	}
+	size := memorySize()
+	_ = timed(emit, "Swap", func(line func(string)) error {
+		if err := setSwap(ctx, mb); err != nil {
+			line("Warning: this server has little memory and no swap, and adding swap didn't work: " + err.Error())
+			return nil
+		}
+		line(fmt.Sprintf("This server has little memory (%s), so it got a %d MB swap file. You can change that in the server's security settings.", size, mb))
+		return writeAtomic(mark, nil, 0o600, 0, 0)
+	})
+}
+
+func memoryMB() (ram, swap int) {
+	for l := range strings.Lines(readFile("/proc/meminfo")) {
+		_, _ = fmt.Sscanf(l, "MemTotal: %d kB", &ram)
+		_, _ = fmt.Sscanf(l, "SwapTotal: %d kB", &swap)
+	}
+	return ram >> 10, swap >> 10
+}
+
+func memorySize() string {
+	ram, swap := memoryMB()
+	if swap == 0 {
+		return fmt.Sprintf("%d MB and no swap", ram)
+	}
+	return fmt.Sprintf("%d MB and %d MB of swap", ram, swap)
 }
 
 func setSwap(ctx context.Context, mb int) error {

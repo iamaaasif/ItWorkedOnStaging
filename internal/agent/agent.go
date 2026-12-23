@@ -50,6 +50,7 @@ type Agent struct {
 	// nginxMu keeps changes to the web server one at a time, because each one
 	// tests and reloads the whole config.
 	nginxMu sync.Mutex
+	swapMu  sync.Mutex
 	down    atomic.Pointer[[]string]
 }
 
@@ -172,6 +173,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return err
+	}
+	if a.mode() != wire.ModeWatch {
+		a.recover(ctx)
 	}
 	go func() {
 		for {

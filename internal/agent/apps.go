@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -210,15 +212,24 @@ func (a *Agent) deploy(ctx context.Context, d wire.Deploy, emit func(any) error)
 		return nil, err
 	}
 	live := false
+	mark := filepath.Join(a.stateDir(app), "deploying")
+	if err := writeAtomic(mark, []byte(d.Release), 0o600, 0, 0); err != nil {
+		os.Remove(rel)
+		return nil, err
+	}
 	defer func() {
 		if !live {
 			os.RemoveAll(rel) // a failed deploy leaves nothing behind
 		}
+		os.Remove(mark)
 	}()
 	if err := os.Lchown(rel, uid, gid); err != nil {
 		return nil, err
 	}
 
+	if d.Spec.Install+d.Spec.Build != "" {
+		a.roomyMemory(ctx, emit)
+	}
 	info := &wire.ReleaseInfo{Release: d.Release}
 	state := a.stateDir(app)
 	err = timed(emit, "Fetch", func(line func(string)) error {
@@ -278,6 +289,7 @@ rm -rf .git
 			return nil, err
 		}
 	}
+	syscall.Sync() // a power cut right after this must not leave half-written files live
 	if d.Spec.IsNode() {
 		err = a.takeOver(ctx, d.Spec, &st, d.Release, node, env, emit)
 	} else {
@@ -297,6 +309,42 @@ rm -rf .git
 	}
 	a.prune(app, st)
 	return info, nil
+}
+
+// recover tidies up after an agent that was killed, or a server that lost
+// power, in the middle of a deploy: what was live stays live.
+func (a *Agent) recover(ctx context.Context) {
+	_, _ = run(ctx, "systemctl", "stop", "iwos-build-*")
+	marks, _ := filepath.Glob(filepath.Join(a.StateDir, "apps", "*", "deploying"))
+	for _, mark := range marks {
+		app, rel := filepath.Base(filepath.Dir(mark)), readFile(mark)
+		st, err := a.loadState(app)
+		if err != nil || !wire.ValidRelease(rel) {
+			continue
+		}
+		a.Log.Warn("a deploy was cut off", "app", app, "release", rel, "live", st.Live)
+		if st.Port != 0 {
+			if err := a.pointNginx(ctx, app, st.Port, func(string) {}); err != nil {
+				a.Log.Error("recover", "app", app, "err", err)
+				continue
+			}
+			for _, port := range []int{st.BasePort, st.BasePort + 1} {
+				if port != st.Port {
+					_, _ = run(ctx, "systemctl", "disable", "--now", "--quiet", "--", unit(app, port))
+				}
+			}
+		} else if st.Kind == "" || st.Kind == wire.KindNode {
+			_, _ = run(ctx, "systemctl", "stop", "--", unit(app, st.BasePort)) // its first deploy
+		}
+		if st.Live != rel {
+			if st.Live != "" {
+				_ = relink("releases/"+st.Live, filepath.Join(a.appDir(app), "current"))
+			}
+			os.RemoveAll(filepath.Join(a.appDir(app), "releases", rel))
+		}
+		os.Remove(filepath.Join(filepath.Dir(mark), "env-build"))
+		os.Remove(mark)
+	}
 }
 
 // activate starts a release that is already here: a rollback, or a restart
@@ -504,6 +552,8 @@ func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env str
 		"User=" + appUser(app), "Group=" + appUser(app), "WorkingDirectory=" + workdir, "UMask=0027",
 		"NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict", "ProtectHome=yes",
 		"ReadWritePaths=" + dir + "/releases " + dir + "/shared", "RuntimeMaxSec=1800",
+		// A build that is too big for the server is what gets stopped, not the live apps or the database.
+		"OOMScoreAdjust=800", "CPUWeight=50",
 	}, props...)
 	if env != "" {
 		props = append(props, "EnvironmentFile="+env)
@@ -527,7 +577,36 @@ func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env str
 		_, _ = run(c, "systemctl", "stop", "--", u)
 	})
 	defer stop()
-	return stream(ctx, line, "systemd-run", argv...)
+	_, _ = run(ctx, "systemctl", "stop", "--", u) // left over from an agent that was killed
+	before, last, reason := oomKills(), "", false
+	if err := stream(ctx, func(l string) {
+		// Git and others say what went wrong first, and end with general advice.
+		if t := strings.TrimSpace(l); t != "" && !reason {
+			last, reason = t, reReason.MatchString(t)
+		}
+		line(l)
+	}, "systemd-run", argv...); err != nil {
+		if ctx.Err() == nil && oomKills() > before {
+			return fmt.Errorf("the server ran out of memory (it has %s). Add swap in the server's security settings, or use a bigger server: %w", memorySize(), err)
+		}
+		if ctx.Err() == nil && last != "" {
+			return fmt.Errorf("%s (%w)", last[:min(300, len(last))], err)
+		}
+		return err
+	}
+	return nil
+}
+
+var reReason = regexp.MustCompile(`(?i)^(fatal|error): `)
+
+// oomKills counts the programs the kernel stopped since boot for lack of memory.
+func oomKills() (n int) {
+	for l := range strings.Lines(readFile("/proc/vmstat")) {
+		if v, ok := strings.CutPrefix(l, "oom_kill "); ok {
+			n, _ = strconv.Atoi(strings.TrimSpace(v))
+		}
+	}
+	return
 }
 
 // waitHealthy waits until the app answers, and gives up early if it keeps
@@ -539,7 +618,7 @@ func waitHealthy(ctx context.Context, s wire.AppSpec, u string, port int, line f
 	defer client.CloseIdleConnections()
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	deadline := time.Now().Add(time.Duration(s.HealthSecs) * time.Second)
-	last := "no answer"
+	last, before := "no answer", oomKills()
 	for {
 		if s.HealthPath == "" {
 			if c, err := net.DialTimeout("tcp", addr, 2*time.Second); err == nil {
@@ -560,10 +639,14 @@ func waitHealthy(ctx context.Context, s wire.AppSpec, u string, port int, line f
 			return err
 		}
 		n, _ := strconv.Atoi(p["NRestarts"])
-		if p["ActiveState"] == "failed" || n >= 2 {
+		crashed := p["ActiveState"] == "failed" || n >= 2
+		if crashed {
 			last = "the app keeps crashing"
+			if oomKills() > before {
+				last = fmt.Sprintf("the app ran out of memory. It may use %d MB, and the server has %s", s.MemoryMB, memorySize())
+			}
 		}
-		if last == "the app keeps crashing" || time.Now().After(deadline) {
+		if crashed || time.Now().After(deadline) {
 			tail, _ := run(ctx, "journalctl", "--no-pager", "-o", "cat", "-n", "30", "-u", u)
 			for l := range strings.Lines(tail) {
 				line(strings.TrimRight(l, "\n"))

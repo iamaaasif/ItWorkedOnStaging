@@ -35,7 +35,7 @@ ExecStart=/usr/local/bin/iwos-agent run
 EnvironmentFile=-/etc/default/iwos-agent
 Restart=always
 RestartSec=3
-MemoryHigh=200M
+OOMScoreAdjust=-500
 # Apps run in their own units, so stopping the agent never stops them.
 
 [Install]
