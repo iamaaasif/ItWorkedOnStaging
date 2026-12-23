@@ -300,7 +300,7 @@ func runUpdate(args []string) error {
 		fmt.Println("The data from before is in " + saved)
 	}
 	cmd := exec.Command("apt-get", "install", "-y", "-q", deb)
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "IWOS_BACKED_UP=1")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("apt-get: %w", err)

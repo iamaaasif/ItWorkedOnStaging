@@ -52,11 +52,28 @@ func key() (ed25519.PrivateKey, error) {
 func run(args []string) error {
 	public := len(args) == 1 && args[0] == "public"
 	sign := len(args) == 4 && args[0] == "sign"
-	if !public && !sign {
-		return errors.New("usage: iwos-sign public | iwos-sign sign VERSION ARCH FILE")
+	apt := len(args) == 2 && args[0] == "apt"
+	sources := len(args) == 1 && args[0] == "sources"
+	if !public && !sign && !apt && !sources {
+		return errors.New("usage: iwos-sign public | iwos-sign sign VERSION ARCH FILE | iwos-sign sources | iwos-sign apt FOLDER")
 	}
 	k, err := key()
 	if err != nil {
+		return err
+	}
+	if apt {
+		return aptRepo(k, args[1])
+	}
+	if sources {
+		url := os.Getenv("IWOS_APT_URL")
+		if url == "" {
+			url = aptURL
+		}
+		s, err := aptSources(k, url)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Print(s)
 		return err
 	}
 	if public {

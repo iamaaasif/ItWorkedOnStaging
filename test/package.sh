@@ -2,14 +2,15 @@
 # Installs the package on clean Ubuntu servers and goes through its whole life:
 # setup with a real certificate exchange (Pebble stands in for Let's Encrypt),
 # update from a stand-in for GitHub, backup, removal and a move to a new server.
-# Needs Docker, root and a built UI.
+# Also updates through apt. Needs Docker, root and a built UI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 export IWOS_RELEASE_KEY_FILE=$work/release.key
 names=()
 trap 'rm -rf "$work"; for n in "${names[@]}"; do docker rm -f "$n" >/dev/null || true; done' EXIT
-for v in 0.0.1 0.0.2; do bash build-deb.sh $v >/dev/null; mkdir "$work/$v"; mv dist/* "$work/$v/"; done
+export IWOS_APT_URL=https://localhost:9900/releases/latest/download/
+for v in 0.0.1 0.0.2 0.0.3; do bash build-deb.sh $v >/dev/null; mkdir "$work/$v"; mv dist/* "$work/$v/"; done
 IWOS_RELEASE_KEY_FILE=$work/other.key bash build-deb.sh 0.0.3 >/dev/null 2>&1; mkdir "$work/forged"; mv dist/* "$work/forged/"
 GOBIN=$work CGO_ENABLED=0 go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3
 for release in ${1:-22.04 24.04}; do

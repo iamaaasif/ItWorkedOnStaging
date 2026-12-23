@@ -104,6 +104,49 @@ want "Up to date" "$(iwos-panel update)"
 refused "isn't newer" iwos-panel update --file "/root/w/0.0.1/iwos-panel_0.0.1_$arch.deb"
 ok "updates, with a token or from a public repository, only to a signed and newer release, after a backup"
 
+# --- the same through apt, from a stand-in for the release downloads
+cat > releases.py <<'P'
+import http.server, os, ssl, sys
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1' # or curl on 22.04 calls the end of an answer broken
+    def log_message(self, *a): pass
+    def do_GET(self):
+        start, name = '/releases/latest/download/', self.path.split('/')[-1]
+        file = os.path.join(sys.argv[1], name)
+        if self.path == start + name: # as strict about the path as GitHub
+            self.send_response(302); self.send_header('Location', 'https://localhost:9900/files/' + name); self.send_header('Content-Length', '0'); self.end_headers(); return
+        if self.path != '/files/' + name or not os.path.isfile(file):
+            self.send_error(404); return
+        body = open(file, 'rb').read()
+        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 9900), H)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain('/usr/local/share/ca-certificates/acme.crt', 'acme.key')
+s.socket = c.wrap_socket(s.socket, server_side=True); s.serve_forever()
+P
+serve() { systemctl stop releases 2>/dev/null || true; systemd-run -q --unit=releases -p WorkingDirectory=/root/w python3 releases.py "$1"; sleep 1; }
+refresh() { apt-get update -q -o APT::Update::Error-Mode=any -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=/root/w/parts -o APT::Get::List-Cleanup=0 2>&1; }
+source=/etc/apt/sources.list.d/iwos-panel.sources; mkdir parts; ln -s $source parts/
+backups=/var/backups/iwos-panel
+serve forged; refused "InRelease" refresh
+cp -r 0.0.3 tampered; sed -i 's/^Size: ./Size: 9/' tampered/Packages
+serve tampered; refused "Packages" refresh
+cp -r 0.0.3 swapped; cp "forged/iwos-panel_0.0.3_$arch.deb" swapped/
+serve swapped; refresh >/dev/null; fails apt-get upgrade -y -q; [ "$(iwos-panel version)" = 0.0.2 ]
+serve 0.0.3; refresh >/dev/null
+want 0.0.3 "$(apt-cache policy iwos-panel)"
+mv $backups $backups.off; touch $backups
+refused "isn't updated" apt-get upgrade -y -q; [ "$(iwos-panel version)" = 0.0.2 ]
+want "Running and answering" "$(iwos-panel status)"
+rm $backups; mv $backups.off $backups
+for i in 1 2 3 4 5 6; do touch "$backups/before-update-2020010$i-000000.tar.gz"; done
+o=$(apt-get upgrade -y -q 2>&1); want "Backing up the panel first" "$o"
+[ "$(iwos-panel version)" = 0.0.3 ] && [ "$(cat $data/marker)" = kept ]
+[ "$(ls $backups/before-update-* | wc -l)" = 5 ] && [ "$(ls $backups/panel-* | wc -l)" = 1 ]
+tar -tzf "$(ls $backups/before-update-* | tail -n 1)" | grep -x data/panel.db >/dev/null
+for _ in $(seq 20); do iwos-panel status >/dev/null 2>&1 && break; sleep 1; done
+want "Running and answering" "$(iwos-panel status)"
+ok "apt upgrade: only what the release key signed, and never without a backup"
+
 # --- backup, removal and coming back
 iwos-panel setup --yes --mode tunnel --host $host >/dev/null
 iwos-panel backup /root/moved.tar.gz >/dev/null; [ "$(stat -c %a /root/moved.tar.gz)" = 600 ]
@@ -111,9 +154,18 @@ want "Running and answering" "$(iwos-panel status)"
 want "stays in /var/lib" "$(apt-get remove -y -q iwos-panel 2>&1)"
 fails curl -sS -m 3 http://127.0.0.1:8080/
 [ "$(cat $data/marker)" = kept ]
-apt-get install -y -qq "/root/w/0.0.2/iwos-panel_0.0.2_$arch.deb" >/dev/null 2>&1
+apt-get install -y -qq iwos-panel >/dev/null 2>&1
 for _ in $(seq 20); do curl -fsS http://127.0.0.1:8080/healthz 2>/dev/null && break; sleep 1; done
 want "Running and answering" "$(iwos-panel status)"
 want "Kept: /var/lib/iwos-panel" "$(apt-get purge -y -q iwos-panel 2>&1)"
-[ "$(cat $data/marker)" = kept ] && [ ! -e /etc/iwos-panel ]
+[ "$(cat $data/marker)" = kept ] && [ ! -e /etc/iwos-panel ] && [ ! -e $source ]
 ok "removal keeps the data, and installing again brings the panel back"
+
+# --- a server that has only the source, as in the README
+curl -fsSLo $source https://localhost:9900/releases/latest/download/iwos-panel.sources
+refresh >/dev/null
+want "sudo iwos-panel setup" "$(apt-get install -y -q iwos-panel </dev/null 2>&1)"
+apt-get install -y -qq --allow-downgrades "/root/w/0.0.2/iwos-panel_0.0.2_$arch.deb" >/dev/null 2>&1
+o=$(apt-get upgrade -y -q 2>&1); [ "$(iwos-panel version)" = 0.0.3 ]
+if grep -q "Backing up" <<<"$o"; then echo "a backup without a panel"; false; fi
+ok "installs with apt alone, and updates a panel that was never set up"

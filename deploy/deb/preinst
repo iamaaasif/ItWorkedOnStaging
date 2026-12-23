@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+# Runs before an upgrade, with the version from before still in place.
+dir=/var/backups/iwos-panel
+if [ "$1" = upgrade ] && [ -e /var/lib/iwos-panel/panel.db ] && [ -e /etc/default/iwos-panel ] && [ -z "$IWOS_BACKED_UP" ]; then
+  file="$dir/before-update-$(date -u +%Y%m%d-%H%M%S).tar.gz"
+  echo "Backing up the panel first"
+  if ! /usr/bin/iwos-panel backup "$file" >/dev/null; then
+    rm -f "$file"
+    echo "The panel's data couldn't be backed up, so it isn't updated. Version $2 stays. To update without a backup: sudo IWOS_BACKED_UP=1 apt upgrade" >&2
+    exit 1
+  fi
+  echo "The data from before is in $file"
+  # Only the ones made here, and only beyond the newest five.
+  ls -1 "$dir"/before-update-*.tar.gz | sort -r | tail -n +6 | while read -r old; do rm -f "$old"; done
+fi

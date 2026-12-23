@@ -57,6 +57,11 @@ $(cd dist && ls)
 Made with the key whose public half is $pub
 (the same for every release; if it ever differs, you used another key).
 
+Publish it, so that every panel gets it with sudo apt update && sudo apt upgrade:
+  open https://github.com/iamaaasif/ItWorkedOnStaging/releases/new?tag=v$version&title=$version
+  drag every file from that folder into it, and press Publish release.
+  With the GitHub CLI instead: gh release create v$version $PWD/dist/* --repo iamaaasif/ItWorkedOnStaging --title $version --notes ""
+
 Install it on this computer:  sudo apt install $PWD/dist/iwos-panel_${version}_amd64.deb
 then, the first time:         sudo iwos-panel setup
 Or update a panel that runs:  sudo iwos-panel update --file $PWD/dist/iwos-panel_${version}_amd64.deb

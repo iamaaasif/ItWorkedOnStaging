@@ -58,15 +58,13 @@ Before an install or a build, the agent gives a server with less than 1.5 GB of 
 
 You need an Ubuntu 22.04 or 24.04 server of its own for the panel; the smallest droplet will do. For a web address, point a name such as `panel.example.com` at it first (in Cloudflare: DNS only, the grey cloud).
 
-1. Download `iwos-panel_VERSION_amd64.deb` from this repository's Releases and copy it to the server. With the GitHub CLI on your own computer:
+On the server:
 
-       gh release download --repo iamaaasif/ItWorkedOnStaging --pattern '*_amd64.deb'
-       scp iwos-panel_*_amd64.deb root@SERVER:
+    sudo curl -fsSLo /etc/apt/sources.list.d/iwos-panel.sources https://github.com/iamaaasif/ItWorkedOnStaging/releases/latest/download/iwos-panel.sources
+    sudo apt update && sudo apt install iwos-panel
+    sudo iwos-panel setup
 
-2. On the server:
-
-       sudo apt install ./iwos-panel_*_amd64.deb
-       sudo iwos-panel setup
+This needs a public repository with a release in it. If it is private, copy the `.deb` to the server and install that with `sudo apt install ./iwos-panel_*_amd64.deb`; the package brings the apt source along, and `apt update` complains about it until there is a public release.
 
 Setup asks for the address and who may open the panel, gets a Let's Encrypt certificate, starts everything and prints a setup code. Open the address, enter the code, and create the owner account with 2FA. Without a web address, setup can leave the panel reachable through SSH only.
 
@@ -80,12 +78,15 @@ Setup asks for the address and who may open the panel, gets a Let's Encrypt cert
 | Command | |
 | --- | --- |
 | `sudo iwos-panel status` | Whether it runs, and where to open it |
+| `sudo apt update && sudo apt upgrade` | Update the panel with the rest of the server. It backs up first, and if that fails the panel stays as it is. The newest five of these backups are kept |
 | `sudo iwos-panel setup` | Change the address or who may open it |
 | `sudo iwos-panel token` | Only if this repository is private: save a GitHub token for updates. Fine-grained, only this repository, `Contents: Read-only` |
-| `sudo iwos-panel update` | Back up, then install the newest release if its signature is right |
+| `sudo iwos-panel update` | The same for the panel alone |
 | `sudo iwos-panel backup` | Save data and settings in `/var/backups/iwos-panel`. The panel is off for a few seconds. The file opens everything, so keep it like a password |
 | `sudo iwos-panel restore FILE` | Put a backup back, here or on a new server |
 | `sudo apt remove iwos-panel` | Take the panel off. Its data stays, and your servers and apps keep running |
+
+An update restarts the panel, which interrupts deploys and backups that are running at that moment.
 
 ### Making a release
 
@@ -99,7 +100,9 @@ Once: make a key with `openssl rand -base64 32`, keep a copy in a password manag
 It downloads Go and Node into a temporary folder, builds, asks for the same release key (it stays invisible and isn't kept), and leaves the packages in `dist/`. Then either:
 
 - copy the `.deb` and its `.sig` to the panel's server, side by side, and run `sudo iwos-panel update --file iwos-panel_1.0.1_amd64.deb`; or
-- publish them by hand, so that plain `sudo iwos-panel update` finds them: on GitHub, Releases, Draft a new release, tag `v1.0.1`, and attach every file in `dist/`.
+- publish them by hand, so that `apt` finds them: on GitHub, Releases, Draft a new release, tag `v1.0.1`, and attach **every** file in `dist/`. Always leave the newest version marked as the latest release.
+
+The release is also the apt repository: `InRelease` and `Packages` describe the packages next to them, so a release without them breaks `apt update` for every panel.
 
 With Go 1.27 and Node 22 or newer installed, `make deb VERSION=1.0.0` does the same, with the key in `~/.config/iwos/release.key`.
 
@@ -135,7 +138,7 @@ The panel needs to reach the internet over HTTPS: Cloudflare, Let's Encrypt, Dig
 
 ### The release key
 
-Every release is signed, and agents and the `update` command only accept what is signed with the key they were built with. So a broken-into panel can't push its own program to your servers. Always build with the same key. `make deb` uses the one in `~/.config/iwos/release.key` and makes it if there is none (`IWOS_RELEASE_KEY_FILE` puts it elsewhere). If the key is lost, install the next package with `apt`, then stop `iwos-agent` on each server and attach it again with a new install command from its page.
+Every release is signed, and agents and the `update` command only accept what is signed with the key they were built with. The key that signs the apt repository is made from it, so there is nothing else to keep. So a broken-into panel can't push its own program to your servers. Always build with the same key. `make deb` uses the one in `~/.config/iwos/release.key` and makes it if there is none (`IWOS_RELEASE_KEY_FILE` puts it elsewhere). If the key is lost, install the next package with `apt`, then stop `iwos-agent` on each server and attach it again with a new install command from its page.
 
 ### Tokens
 
