@@ -50,6 +50,10 @@ Such a server has a CyberPanel tab. Connect it there once, with your 2FA code an
 
 CyberPanel says yes to some things that didn't work, so the agent looks afterwards whether the certificate is a trusted one and whether a deleted site is gone. On 2.x the token isn't shown. It is made from admin's password there, so enter that; only the token is kept, and it changes with the password.
 
+### Small servers (512 MB)
+
+Before an install or a build, the agent gives a server with less than 1.5 GB of memory and no swap a 2 GB swap file, once, and says so in the log. Builds may only use the memory that is free at that moment, plus swap, so a build that is too big stops by itself instead of taking the sites down with it.
+
 ## Install
 
 You need an Ubuntu 22.04 or 24.04 server of its own for the panel; the smallest droplet will do. For a web address, point a name such as `panel.example.com` at it first (in Cloudflare: DNS only, the grey cloud).
@@ -158,6 +162,8 @@ Then run setup with the same name as before, point that name at the new server, 
 
 An app must listen on the `PORT` env var. Each app has two neighbouring ports, starting at 4100. A deploy starts the new release on the free one, checks it, then points nginx at it.
 
+If the agent is killed or the server loses power during a deploy, the release that was live stays live, and the agent clears up the unfinished one when it is back.
+
 Files that must survive a deploy, such as uploads, belong in `shared/`.
 
 ## Safety rules in the code
@@ -187,7 +193,7 @@ This covers the panel's own SQL. It can't look inside an app's code, its deploy 
 
     make test   # unit tests
     make cyberpanel  # against CyberPanel's own code, 3.0.5; CP_COMMIT=v2.4.4 for the older one
-    make box    # the agent's work, in a real Ubuntu 24.04 in Docker (needs root)
+    make box    # the agent's work, in a real Ubuntu 24.04 in Docker (needs root); UBUNTU=22.04 for the older one
     make package # the Ubuntu package on clean 22.04 and 24.04: install, update, move
     make e2e    # panel and agents together, with stand-ins for DigitalOcean, Cloudflare,
                 # Let's Encrypt and S3 (needs Docker and root)

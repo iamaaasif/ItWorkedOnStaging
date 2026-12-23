@@ -313,6 +313,13 @@ func (p *Panel) applyDomain(ctx context.Context, d *Domain, out func(wire.Progre
 	return step(out, "DNS", func(line func(string)) error { return p.pointRecord(ctx, d, line) })
 }
 
+// public reports whether visitors can reach an address from the internet.
+// 100.64.0.0/10 is what VPNs such as Tailscale and some providers hand out.
+func public(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(a)
+}
+
 // serverIP is the public address of a server.
 func (p *Panel) serverIP(ctx context.Context, id string) (string, error) {
 	sv, err := p.server(ctx, id)
@@ -331,7 +338,7 @@ func (p *Panel) serverIP(ctx context.Context, id string) (string, error) {
 	if err != nil {
 		return "", userErr(http.StatusConflict, "The server's address isn't known yet.")
 	}
-	if a.IsPrivate() && !p.cfg.PrivateIPs {
+	if !public(a) && !p.cfg.PrivateIPs {
 		return "", userErr(http.StatusConflict, "The panel only knows a private address of "+sv.Name+", so it can't point a domain at it. Connect DigitalOcean, or look after the record yourself.")
 	}
 	return ip, nil
