@@ -81,7 +81,7 @@ Setup asks for the address and who may open the panel, gets a Let's Encrypt cert
 | --- | --- |
 | `sudo iwos-panel status` | Whether it runs, and where to open it |
 | `sudo iwos-panel setup` | Change the address or who may open it |
-| `sudo iwos-panel token` | Save a GitHub token for updates: fine-grained, only this repository, `Contents: Read-only` |
+| `sudo iwos-panel token` | Only if this repository is private: save a GitHub token for updates. Fine-grained, only this repository, `Contents: Read-only` |
 | `sudo iwos-panel update` | Back up, then install the newest release if its signature is right |
 | `sudo iwos-panel backup` | Save data and settings in `/var/backups/iwos-panel`. The panel is off for a few seconds. The file opens everything, so keep it like a password |
 | `sudo iwos-panel restore FILE` | Put a backup back, here or on a new server |
@@ -89,7 +89,7 @@ Setup asks for the address and who may open the panel, gets a Let's Encrypt cert
 
 ### Making a release
 
-Once: make a key with `openssl rand -base64 32`, keep a copy in a password manager, and add it to this repository as the Actions secret `IWOS_RELEASE_KEY`. Then for each version: Actions, Release, Run workflow, and enter a number such as `1.0.0`. The packages are as private as the repository.
+Once: make a key with `openssl rand -base64 32`, keep a copy in a password manager, and add it to this repository as the Actions secret `IWOS_RELEASE_KEY`. Then for each version: Actions, Release, Run workflow, and enter a number such as `1.0.0`. Only people who can write to the repository can start it, and pull requests from outside never get the key.
 
 **Without GitHub Actions**, on any Ubuntu 22.04 or 24.04 computer with an Intel or AMD processor and 2 GB of memory:
 

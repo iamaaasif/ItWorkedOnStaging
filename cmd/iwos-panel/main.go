@@ -60,7 +60,7 @@ const usage = `Usage: sudo iwos-panel COMMAND
   setup            Choose the address and who may open the panel, and start it
   status           Is it running, and where to open it
   update           Install the newest release; --check only looks
-  token            Save the GitHub token that updates are downloaded with
+  token            Save a GitHub token for updates, if the repository is private
   backup [FILE]    Save the panel's data and settings
   restore FILE     Put such a backup back, here or on a new server
   version

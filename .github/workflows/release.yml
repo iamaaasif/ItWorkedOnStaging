@@ -1,6 +1,7 @@
 # Builds the Ubuntu packages and puts them in a release of this repository,
-# which is as private as the repository. Start it under Actions, Release, Run
-# workflow, or by pushing a tag such as v1.0.0.
+# which anyone can download if the repository is public. Start it under Actions,
+# Release, Run workflow, or by pushing a tag such as v1.0.0. Both need write
+# access. Never add a pull_request trigger here: this workflow has the key.
 name: Release
 on:
   workflow_dispatch:
@@ -21,7 +22,7 @@ jobs:
       VERSION: ${{ inputs.version || github.ref_name }}
       IWOS_RELEASE_KEY_FILE: ${{ github.workspace }}/../release.key
     steps:
-      - name: Release key
+      - name: Is there a key?
         env:
           KEY: ${{ secrets.IWOS_RELEASE_KEY }}
         run: |
@@ -29,7 +30,6 @@ jobs:
             echo "::error::Add the secret IWOS_RELEASE_KEY first: Settings, Secrets and variables, Actions. Make it with: openssl rand -base64 32"
             exit 1
           fi
-          (umask 077 && printf '%s\n' "$KEY" > "$IWOS_RELEASE_KEY_FILE")
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -41,7 +41,14 @@ jobs:
           node-version: 24
       - run: make web
       - run: make test
-      - run: bash build-deb.sh "$VERSION"
+      # Only now, so that no npm package runs while the key is around.
+      - name: Build and sign
+        env:
+          KEY: ${{ secrets.IWOS_RELEASE_KEY }}
+        run: |
+          (umask 077 && printf '%s\n' "$KEY" > "$IWOS_RELEASE_KEY_FILE")
+          bash build-deb.sh "$VERSION"
+          rm "$IWOS_RELEASE_KEY_FILE"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

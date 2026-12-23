@@ -67,8 +67,7 @@ if [ "$(ps -o user= -p "$(systemctl show -p MainPID --value iwos-panel)")" = roo
 
 # --- update
 data=/var/lib/iwos-panel; echo kept > $data/marker
-refused "iwos-panel token" iwos-panel update
-echo good-token | iwos-panel token >/dev/null; [ "$(stat -c %a /etc/iwos-panel/github-token)" = 600 ]
+echo expired | iwos-panel token >/dev/null; [ "$(stat -c %a /etc/iwos-panel/github-token)" = 600 ]
 cat > github.py <<'P'
 import http.server, json, os, sys
 kind = sys.argv[1]
@@ -77,7 +76,9 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/files/'): # another host: the token mustn't come along
             body = b'' if self.headers.get('Authorization') else open(kind + self.path[6:], 'rb').read()
-        elif self.headers.get('Authorization') != 'Bearer good-token':
+        elif self.headers.get('Authorization') not in (None, 'Bearer good-token'):
+            self.send_error(401); return
+        elif kind == 'private' and not self.headers.get('Authorization'):
             self.send_error(404); return
         elif self.path.endswith('/releases/latest'):
             v = '0.0.3' if kind == 'forged' else '0.0.2'
@@ -88,15 +89,20 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(('127.0.0.1', 9800), H).serve_forever()
 P
 export IWOS_GITHUB_API=http://127.0.0.1:9800
+systemd-run -q --unit=hub-private -p WorkingDirectory=/root/w python3 github.py private; sleep 1
+refused "iwos-panel token" iwos-panel update; systemctl stop hub-private
+echo good-token | iwos-panel token >/dev/null
 systemd-run -q --unit=hub-bad -p WorkingDirectory=/root/w python3 github.py forged; sleep 1
 refused "isn't signed" iwos-panel update; [ "$(iwos-panel version)" = 0.0.1 ]
 systemctl stop hub-bad; systemd-run -q --unit=hub -p WorkingDirectory=/root/w python3 github.py 0.0.2; sleep 1
 want "0.0.2 is out" "$(iwos-panel update --check)"; [ "$(iwos-panel version)" = 0.0.1 ]
+echo expired | iwos-panel token >/dev/null; want "0.0.2 is out" "$(iwos-panel update --check)"
+rm /etc/iwos-panel/github-token # a public repository needs none
 o=$(iwos-panel update 2>&1); want "Updated to 0.0.2" "$o"
 [ "$(iwos-panel version)" = 0.0.2 ] && [ "$(cat $data/marker)" = kept ] && [ "$(ls /var/backups/iwos-panel | wc -l)" = 1 ]
 want "Up to date" "$(iwos-panel update)"
 refused "isn't newer" iwos-panel update --file "/root/w/0.0.1/iwos-panel_0.0.1_$arch.deb"
-ok "updates, only to a signed and newer release, after a backup"
+ok "updates, with a token or from a public repository, only to a signed and newer release, after a backup"
 
 # --- backup, removal and coming back
 iwos-panel setup --yes --mode tunnel --host $host >/dev/null

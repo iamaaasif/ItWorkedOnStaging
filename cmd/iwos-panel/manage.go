@@ -165,7 +165,7 @@ func runRestore(args []string) error {
 	return tellOpen(c)
 }
 
-// --- updates, from the releases of the private repository
+// --- updates, from the releases on GitHub
 
 type release struct {
 	Tag    string `json:"tag_name"`
@@ -175,27 +175,40 @@ type release struct {
 	} `json:"assets"`
 }
 
+// github fetches something from the repository. A public one needs no token.
 func github(ctx context.Context, url, accept string, w io.Writer) error {
-	tok, err := os.ReadFile(tokenFile)
-	if err != nil {
-		return errors.New("no GitHub token here. Run: sudo iwos-panel token")
-	}
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
+	b, err := os.ReadFile(tokenFile)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "iwos-panel")
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok))) // not passed on to another host
-	res, err := http.DefaultClient.Do(req)
+	tok := strings.TrimSpace(string(b))
+	get := func(tok string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", accept)
+		req.Header.Set("User-Agent", "iwos-panel")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok) // not passed on to another host
+		}
+		return http.DefaultClient.Do(req)
+	}
+	res, err := get(tok)
+	if err == nil && tok != "" && res.StatusCode == 401 { // an expired token is worse than none
+		res.Body.Close()
+		res, err = get("")
+	}
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
 	case 200:
-	case 401, 403, 404:
-		return errors.New("GitHub shows no release to this token. It may have expired, lack Contents: read on " + repo + ", or nothing is released yet")
+	case 404:
+		return errors.New("GitHub shows no release of " + repo + ". Either nothing is released yet, or the repository is private. Then run: sudo iwos-panel token")
+	case 403, 429:
+		return errors.New("GitHub doesn't answer more requests from this address for now. Try again in an hour")
 	default:
 		return errors.New("GitHub says " + res.Status)
 	}
@@ -330,7 +343,7 @@ func runToken() error {
 	if err := needRoot(); err != nil {
 		return err
 	}
-	fmt.Print("Make a fine-grained token at https://github.com/settings/personal-access-tokens/new\nGive it only the repository " + repo + ", with Contents: Read-only.\nToken: ")
+	fmt.Print("Only needed while the repository is private. Make a fine-grained token at https://github.com/settings/personal-access-tokens/new\nGive it only the repository " + repo + ", with Contents: Read-only.\nToken: ")
 	off := exec.Command("stty", "-echo")
 	off.Stdin = os.Stdin
 	hidden := off.Run() == nil
