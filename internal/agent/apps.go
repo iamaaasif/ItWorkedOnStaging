@@ -242,7 +242,7 @@ cd "$3"
 git log -1 --format='iwos-commit %H %s'
 rm -rf .git
 `
-		return a.sandbox(ctx, app, "fetch", script, rel, "", 0, func(l string) {
+		return a.sandbox(ctx, app, "fetch", script, rel, "", func(l string) {
 			if c, ok := strings.CutPrefix(l, "iwos-commit "); ok {
 				info.Commit, info.Subject, _ = strings.Cut(c, " ")
 				l = info.Commit[:min(9, len(info.Commit))] + " " + info.Subject
@@ -283,7 +283,7 @@ rm -rf .git
 			// npm leaves out devDependencies when NODE_ENV is production, but
 			// that is where build tools live.
 			script := "set -e\nexport PATH=" + node + "/bin:$PATH CI=1 NPM_CONFIG_INCLUDE=dev NPM_CONFIG_UPDATE_NOTIFIER=false GIT_COMMIT=" + info.Commit + "\n" + s.cmd + "\n"
-			return a.sandbox(ctx, app, strings.ToLower(s.name), script, rel, envPath, 0, line, nil)
+			return a.sandbox(ctx, app, strings.ToLower(s.name), script, rel, envPath, line, nil)
 		})
 		if err != nil {
 			return nil, err
@@ -535,7 +535,7 @@ WantedBy=multi-user.target
 
 // sandbox runs one script as the app's own user in a throwaway systemd unit
 // that can write only to the app's folders.
-func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env string, memMB int, line func(string), props []string, args ...string) error {
+func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env string, line func(string), props []string, args ...string) error {
 	_, gid, err := ids(app)
 	if err != nil {
 		return err
@@ -558,8 +558,12 @@ func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env str
 	if env != "" {
 		props = append(props, "EnvironmentFile="+env)
 	}
-	if memMB > 0 {
-		props = append(props, fmt.Sprintf("MemoryMax=%dM", memMB))
+	// Without a limit, a build on a small server pushes everything else out of
+	// memory and the server stops answering. This way it uses what is free, then
+	// swap, and only the build stops when that isn't enough.
+	free := freeMB()
+	if free > 0 {
+		props = append(props, fmt.Sprintf("MemoryMax=%dM", max(96, free-max(48, free/20))))
 	}
 	for _, p := range props {
 		argv = append(argv, "-p", p)
@@ -587,7 +591,7 @@ func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env str
 		line(l)
 	}, "systemd-run", argv...); err != nil {
 		if ctx.Err() == nil && oomKills() > before {
-			return fmt.Errorf("the server ran out of memory (it has %s). Add swap in the server's security settings, or use a bigger server: %w", memorySize(), err)
+			return fmt.Errorf("the server ran out of memory (it has %s, and %d MB was free). Add swap in the server's security settings, or use a bigger server: %w", memorySize(), free, err)
 		}
 		if ctx.Err() == nil && last != "" {
 			return fmt.Errorf("%s (%w)", last[:min(300, len(last))], err)
@@ -598,6 +602,13 @@ func (a *Agent) sandbox(ctx context.Context, app, step, script, workdir, env str
 }
 
 var reReason = regexp.MustCompile(`(?i)^(fatal|error): `)
+
+func freeMB() (n int) {
+	for l := range strings.Lines(readFile("/proc/meminfo")) {
+		_, _ = fmt.Sscanf(l, "MemAvailable: %d kB", &n)
+	}
+	return n >> 10
+}
 
 // oomKills counts the programs the kernel stopped since boot for lack of memory.
 func oomKills() (n int) {

@@ -612,7 +612,7 @@ func (a *Agent) setupWordPress(ctx context.Context, w wire.AppSetup, emit func(a
 		if err := errors.Join(os.Chown(tar, 0, gid), os.Chmod(tar, 0o640)); err != nil {
 			return err
 		}
-		return a.sandbox(ctx, app, "unpack", "set -eu\ntar -xzf \"$1\" -C \"$2\" --strip-components=1 --no-same-owner --no-same-permissions\n", root, "", 0, line, nil, tar, root)
+		return a.sandbox(ctx, app, "unpack", "set -eu\ntar -xzf \"$1\" -C \"$2\" --strip-components=1 --no-same-owner --no-same-permissions\n", root, "", line, nil, tar, root)
 	})
 	if err != nil {
 		return err
@@ -628,7 +628,7 @@ func (a *Agent) setupWordPress(ctx context.Context, w wire.AppSetup, emit func(a
 		defer os.Remove(pw)
 		script := "set -eu\nif " + a.wp(w.Spec) + " core is-installed 2>/dev/null; then echo 'WordPress is already installed in this app'; exit 1; fi\n" + a.wp(w.Spec) + ` core install --url="$1" --title="$2" --admin_user="$3" --admin_email="$4" --skip-email --prompt=admin_password < "$CREDENTIALS_DIRECTORY/password" >/dev/null` +
 			"\n" + a.wp(w.Spec) + " rewrite structure '/%postname%/' >/dev/null\n"
-		if err := a.sandbox(ctx, app, "install", script, root, "", 0, line, []string{"LoadCredential=password:" + pw}, w.URL, w.Title, w.User, w.Email); err != nil {
+		if err := a.sandbox(ctx, app, "install", script, root, "", line, []string{"LoadCredential=password:" + pw}, w.URL, w.Title, w.User, w.Email); err != nil {
 			return err
 		}
 		line("WordPress is installed at " + w.URL)
@@ -657,7 +657,7 @@ wp option update siteurl "$1" --skip-plugins --skip-themes >/dev/null
 wp cache flush --skip-plugins --skip-themes >/dev/null || true
 echo "Moved from $old to $1"
 `
-		return a.sandbox(ctx, s.Name, "url", script, a.docroot(s), "", 0, line, nil, url)
+		return a.sandbox(ctx, s.Name, "url", script, a.docroot(s), "", line, nil, url)
 	})
 }
 
