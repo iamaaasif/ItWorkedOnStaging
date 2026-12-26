@@ -1,3 +1,4 @@
+import { appState, tone } from '../dockerState'
 import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
 import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useShell } from '../ui'
@@ -5,20 +6,6 @@ import { BackupsPage } from './Backups'
 import { parseEnv } from './EnvEditor'
 
 const at = (n: number) => new Date(n * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
-
-function tone(c: DockerContainer): 'ok' | 'wa' | 'er' | '' {
-  if (c.state === 'running') return c.health === 'unhealthy' ? 'er' : c.health === 'starting' ? 'wa' : 'ok'
-  if (c.state === 'restarting' || c.state === 'dead') return 'er'
-  return c.state === 'exited' && !c.status.startsWith('Exited (0)') ? 'er' : ''
-}
-
-function appState(l: DockerContainer[]): ['ok' | 'wa' | 'er' | '', string] {
-  const bad = l.filter((c) => tone(c) === 'er')
-  const up = l.filter((c) => c.state === 'running').length
-  if (bad.length) return ['er', bad.length === 1 ? `${bad[0].service || bad[0].name} has a problem` : `${bad.length} containers have a problem`]
-  if (!up) return ['', 'Stopped']
-  return [l.some((c) => tone(c) === 'wa') ? 'wa' : 'ok', `${up} running`]
-}
 
 /** The Docker tab of a server. */
 export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
@@ -81,7 +68,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
   if (!data) return <><Link href={`/servers/${sid}/docker`} className="sm">← Docker on this server</Link><Loading error={error} retry={reload} /></>
   const { info, app, server: s } = data
   const watching = s.hello.mode === 'watch'
-  const [t, w] = appState(info.containers)
+  const [t, w] = appState(info.containers, info.versionConflict)
   const logOf = (x: string) => { setTarget(x); go(`${base}/logs`) }
   return (
     <>
@@ -93,6 +80,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
         </div>
       </div>
       {watching && <div className="note">{s.name} is watch-only, so you can look at everything here but not change it. Allow changes on <Link href={`/servers/${sid}`}>its page</Link>.</div>}
+      {info.versionConflict && <div className="note wa">The containers disagree on the release. Check each image before deploying or going back.</div>}
       {info.problem && <div className="note wa">The compose file can't be used: {info.problem}. Status, logs and restarts still work.</div>}
       <nav className="tabs" aria-label="App sections">{SECTIONS.map(([k, l]) => <Link key={k} href={`${base}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
       {tab === '' && <>
@@ -134,16 +122,16 @@ function Deploy({ base, info, app, watching }: { base: string; info: DockerInfo;
   if (!app) return <Panel title="Deploy"><div className="pad row between"><span className="grow mu" style={{ minWidth: 220 }}>Look over how new versions go live. The panel has read most of it from the compose file and what runs now.</span><Link className="btn pri" href={`${base}/settings`}>Set up deploys</Link></div></Panel>
   const s = app.spec
   const run = (body: object) => attempt(async () => watch((await post<Job>(`${base}/deploy`, body)).id))
-  const steps = s.script ? `This runs ${s.script} from the app's folder.` : `Pulls the images${s.migrate ? `, runs ${s.migrate}` : ''}, restarts what changed and checks ${s.health || 'the containers'}. If that fails, the version from before comes back.`
+  const steps = s.script ? `Runs ${s.script} and verifies the active services${s.health ? ` and ${s.health}` : ''}.` : `Pulls the images${s.migrate ? `, runs ${s.migrate}` : ''}, restarts what changed and checks ${s.health || 'the containers'}. If that fails, the version from before comes back.`
   return (
-    <Panel title="Deploy" side={info.version && <Tone level="ok">{info.version} runs</Tone>}>
+    <Panel title="Deploy" side={info.version && <span className="chip">Image tag {info.version}</span>}>
       <form className="pad col" onSubmit={(e) => { e.preventDefault(); run({ version }) }}>
         {s.versionVar ? <div className="row" style={{ alignItems: 'flex-end' }}><Field label="Version" hint="The tag your build gave the images."><input className="inp mono" style={{ width: 300, maxWidth: '100%' }} required spellCheck={false} value={version} onChange={(e) => setVersion(e.target.value)} placeholder={info.version || '1.4.2'} /></Field></div> : <span className="mu">The compose file names fixed versions, so this fetches the newest images under those names.</span>}
         <span className="mu sm">{steps} The app can be off for a few seconds while its containers are replaced.</span>
         <div className="row"><button className="btn pri" disabled={watching}><Icon name="play" size={13} />{s.versionVar ? 'Deploy' : 'Update'}</button>{s.back && <button type="button" className="btn" disabled={watching} title={`Runs ${s.back}`} onClick={() => run({ back: -1 })}>Go back to the version before</button>}</div>
       </form>
-      {!!info.history.length && <div className="scroll"><table><thead><tr><th>Version</th><th>Live since</th><th /></tr></thead><tbody>{info.history.slice(0, 10).map((h, i) => (
-        <tr key={h.at}><td className="mono wrap">{h.version || 'newest images'}</td><td className="sm">{h.seen ? 'before the panel' : ago(h.at)}</td><td className="end">{h.version && (h.version === info.version ? i === info.history.findIndex((x) => x.version === info.version) && <span className="chip ok">Live</span> : <button className="btn sm" disabled={watching} onClick={() => run({ version: h.version, back: h.at })}>{s.script ? 'Deploy this again' : 'Go back to this'}</button>)}</td></tr>
+      {!!info.history.length && <div className="scroll"><table><thead><tr><th>Version</th><th>Deployed</th><th /></tr></thead><tbody>{info.history.slice(0, 10).map((h, i) => (
+        <tr key={h.at}><td className="mono wrap">{h.version || 'newest images'}</td><td className="sm">{h.seen ? 'before the panel' : ago(h.at)}</td><td className="end">{h.version && (h.version === info.version ? i === info.history.findIndex((x) => x.version === info.version) && <span className="chip">Current tag</span> : <button className="btn sm" disabled={watching} onClick={() => run({ version: h.version, back: h.at })}>{s.script ? 'Deploy this again' : 'Go back to this'}</button>)}</td></tr>
       ))}</tbody></table>{!s.script && s.migrate && <p className="pad mu sm">Going back changes the containers only. Database changes that {s.migrate} made stay.</p>}</div>}
     </Panel>
   )
@@ -182,7 +170,7 @@ function Settings({ base, info, app, onSaved }: { base: string; info: DockerInfo
         </>}
         {!own && <Field label="Migrations" hint="This service runs once with the new version, before anything restarts. If it fails, nothing restarts."><select className="inp" value={s.migrate ?? ''} onChange={(e) => up({ migrate: e.target.value })}><option value="">None</option>{info.services.map((x) => <option key={x.name}>{x.name}</option>)}</select></Field>}
         <div className="fields">
-          <Field label="Health check" hint="An address on the server itself that answers once the app works. Without one, only the containers are checked."><input className="inp mono" spellCheck={false} value={s.health ?? ''} onChange={(e) => up({ health: e.target.value.trim() })} placeholder="http://127.0.0.1:4000/health" /></Field>
+          <Field label="Health check" hint="Use a local address that returns HTTP 2xx when ready. The panel also checks it after a script runs."><input className="inp mono" spellCheck={false} value={s.health ?? ''} onChange={(e) => up({ health: e.target.value.trim() })} placeholder="http://127.0.0.1:4000/health" /></Field>
           <Field label="Wait for it, seconds"><input className="inp" type="number" min={5} max={900} required value={s.healthSecs} onChange={(e) => up({ healthSecs: +e.target.value })} /></Field>
         </div>
         {info.services.some((x) => x.build && !x.image) && <div className="note wa">Some services are built from source and have no image name. The panel doesn't build images on servers, so it can't update those.</div>}

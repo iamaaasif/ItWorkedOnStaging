@@ -328,6 +328,10 @@ func TestDockerNew(t *testing.T) {
 	b.must(wire.OpDockerInfo, s.DockerRef, &in)
 	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "2.0-broken"}, "answers 503")
 	b.must(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.0"}, nil)
+	b.must(wire.OpDockerInfo, s.DockerRef, &in)
+	if len(in.History) != 1 || in.History[0].Version != "1.0" {
+		t.Fatalf("failed first attempt entered history: %+v", in.History)
+	}
 	b.sh("curl -sf 127.0.0.1:4100/ | grep -q '\"greeting\":\"hi\"'")
 	b.refused(wire.OpDockerCreate, wire.DockerCreate{Project: "site", Compose: text}, "already on this server")
 	b.must(wire.OpDockerRemove, s, nil)
@@ -355,4 +359,36 @@ func TestDockerMySQL(t *testing.T) {
 	if sql("SELECT count(*) FROM posts") != "2" {
 		t.Fatal("the posts didn't come back")
 	}
+}
+
+// A script's exit status cannot prove it replaced the whole project.
+func TestDockerScriptVerification(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	s := b.shopSpec()
+	s.Script, s.Back = "partial.sh", "restore.sh"
+	b.sh(`cd /opt/shop
+cat > partial.sh <<'X'
+set -eu
+export SHOP_TAG=$1
+docker compose up -d --no-deps api
+X
+echo 'SHOP_TAG=1.0 docker compose up -d' > restore.sh
+chown shopper: *.sh
+usermod -aG docker shopper`)
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, "Version 1.0 runs again")
+	b.shopIs("1.0")
+	var info wire.DockerInfo
+	b.must(wire.OpDockerInfo, s.DockerRef, &info)
+	if info.Version != "1.0" || len(info.History) != 1 || !info.History[0].Seen {
+		t.Fatalf("partial release recorded as a success: %+v", info.History)
+	}
+
+	b.sh(`cd /opt/shop && echo 'SHOP_TAG=$1 docker compose up -d' > partial.sh`)
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "2.0-broken"}, "answers 503")
+	b.shopIs("1.0")
+	b.sh(`cd /opt/shop && echo 'SHOP_TAG=$1 docker compose up -d && docker stop shop-worker-1' > partial.sh`)
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, "worker")
+	b.shopIs("1.0")
+	b.sh("docker inspect -f '{{.State.Status}}' shop-worker-1 | grep -qx running")
 }

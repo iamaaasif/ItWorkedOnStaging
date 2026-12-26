@@ -193,7 +193,9 @@ An app from before the panel shows up by itself. Its page reads the compose file
 3. replaces the containers that changed, and waits until they and the health address are fine,
 4. brings the version from before back if they aren't.
 
-**With your own script.** If something else deploys the app too, such as a GitHub workflow that runs `deploy.sh` on the server, let the panel run the same script. It gets the version as its argument and runs as the owner of the file, so both keep the same notes about versions. A script for going back gets its own button.
+**With your own script.** If something else deploys the app too, such as a GitHub workflow that runs `deploy.sh` on the server, let the panel run the same script. It gets the version as its argument and runs as the owner of the file, so both keep the same notes about versions. A script for going back gets its own button. Both scripts must leave the active Compose services on the intended images. If a deploy script exits successfully but verification fails, the panel tries the configured rollback script once when it knows the previous version and the app changed. It checks the restored release too. A script that exits with an error is responsible for its own recovery.
+
+**How the panel checks a release.** It resolves the active Compose profiles and checks every required replica against its image and Docker health. Use the same profiles in the panel and in the scripts. A temporary container from `compose run` cannot replace a service. A migration run with `--rm` may be absent. Jobs required by `service_completed_successfully` must finish with exit code zero. A configured health address must return HTTP 2xx without a redirect. Three checks two seconds apart must pass with the same containers and no restarts. Allow time for startup plus these checks.
 
 - Containers are replaced in place, so an app can be off for a few seconds during a deploy.
 - Going back changes containers only. What a migration did to the database stays.
