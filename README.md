@@ -7,6 +7,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, the SSH port, restarts. Droplet snapshots, and the backups DigitalOcean makes itself. Tags on servers and apps to filter by.
 - **Existing servers:** see [below](#servers-that-already-run-something).
 - **Apps:** Node.js, WordPress, PHP and static sites. Apps from Git build into releases, switch over without downtime and roll back to any of the last five. Each app runs as its own Linux user. Scheduled commands per app. A PM2 ecosystem file can fill in a new Node.js app; it is read in the browser, never run.
+- **Docker apps:** see what runs in Docker, with state, memory, ports and logs, and restart it. Deploy a version of a Compose app, go back, change its env vars and compose file, back it up with its volumes and databases, and bring it up on another server. See [below](#docker-apps).
 - **Domains:** the panel makes the Cloudflare record and a Let's Encrypt certificate, and renews it. Redirects, password protection, hiding from search engines, wildcard names. A record that exists already is never replaced without a confirmation.
 - **Databases:** MariaDB on the server, or a database and user of its own on a DigitalOcean managed MySQL or PostgreSQL cluster, over TLS. The login goes into the app's env vars. Look through tables and rows and run read-only SQL, as the app's own database user. A statement that changes something is confirmed in two steps and backed up first. See [dangerous SQL](#dangerous-sql).
 - **Backups:** files and databases, encrypted, to Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 service. Schedules and retention per app, restore over the live app or as a copy next to it, bring an app back after its server is gone, downloads as zip and SQL. Mailboxes and a server's own settings (Nginx, PHP, databases, SSH, firewall, certificates, package list) have schedules too; settings are for downloading, and are never put back by themselves. The panel backs itself up too.
@@ -19,7 +20,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built: more than one user, deploy on push, a web terminal on servers, webmail, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+Not built: more than one user, deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
 ## Servers that already run something
 
@@ -31,6 +32,8 @@ The agent looks around before it does anything. If it finds websites, a control 
 | List of sites, apps, databases, mail found there | Yes | Yes | Yes |
 | New Node.js apps, databases, backups of those apps | Yes | Yes, on local ports | No |
 | New WordPress, PHP and static sites | Yes | Only where Nginx is the web server | No |
+| Docker apps that were there before: state, logs, env var names, compose file | | Yes | Yes |
+| Docker apps: restart, deploy, change, back up, restore, and new ones | Yes | Yes | No |
 | Domains, on ports 80 and 443 | Yes | Only where Nginx is the web server, next to the sites it has. Beside OpenLiteSpeed (CyberPanel) or Apache the panel leaves those ports alone | No |
 | Mail server | Yes | Not where other mail software is set up | No |
 | Firewall | Yes | Only if it's off or already `ufw`; ports in use are pointed out first | Shown |
@@ -179,6 +182,27 @@ If the agent is killed or the server loses power during a deploy, the release th
 
 Files that must survive a deploy, such as uploads, belong in `shared/`.
 
+## Docker apps
+
+The panel uses the Docker and Compose that are on the server. A server without Docker gets nothing extra; the Docker tab has a button that installs Ubuntu's own packages. Images are never built on a server. They come from a registry, where GitHub Actions or something else puts them.
+
+An app from before the panel shows up by itself. Its page reads the compose file and the running containers, and fills in the deploy settings: which variable holds the version, which service migrates the database, which scripts there are. Look them over and save them once. A deploy then
+
+1. pulls the images of the version you enter,
+2. runs the migration service, and stops there if it fails, with nothing restarted,
+3. replaces the containers that changed, and waits until they and the health address are fine,
+4. brings the version from before back if they aren't.
+
+**With your own script.** If something else deploys the app too, such as a GitHub workflow that runs `deploy.sh` on the server, let the panel run the same script. It gets the version as its argument and runs as the owner of the file, so both keep the same notes about versions. A script for going back gets its own button.
+
+- Containers are replaced in place, so an app can be off for a few seconds during a deploy.
+- Going back changes containers only. What a migration did to the database stays.
+- Env vars are the lines of the app's own `.env`, and only there. If the app doesn't come up with a change, the file is put back. The same goes for the compose file.
+- A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
+- Volumes are never deleted, and old images stay until you run `docker image prune` yourself.
+- A registry login is kept by Docker in root's home, as `docker login` does.
+- Docker opens published ports past the firewall. Write `127.0.0.1:4000:4000` for one that only the server itself should reach.
+
 ## Safety rules in the code
 
 - The agent dials out to the panel over mutual TLS. It accepts a fixed list of typed operations and has no "run this command".
@@ -207,6 +231,7 @@ This covers the panel's own SQL. It can't look inside an app's code, its deploy 
     make test   # unit tests
     make cyberpanel  # against CyberPanel's own code, 3.0.5; CP_COMMIT=v2.4.4 for the older one
     make box    # the agent's work, in a real Ubuntu 24.04 in Docker (needs root); UBUNTU=22.04 for the older one
+    make docker # Docker apps, with a real Docker in it and through the dashboard
     make package # the Ubuntu package on clean 22.04 and 24.04: install, update, move
     make e2e    # panel and agents together, with stand-ins for DigitalOcean, Cloudflare,
                 # Let's Encrypt and S3 (needs Docker and root)

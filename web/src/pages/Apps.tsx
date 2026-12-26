@@ -4,6 +4,7 @@ import { Copy, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tags, Ton
 import { readPM2, type PM2App } from '../pm2'
 import { BackupsPage } from './Backups'
 import { Browser } from './Browse'
+import { DockerApps } from './Docker'
 import { DomainList, ServerSelect } from './Domains'
 import { EnvEditor } from './EnvEditor'
 import { Files } from './Files'
@@ -54,6 +55,7 @@ export function Apps() {
       <div className="row between"><h1>Apps</h1><Link className="btn pri" href="/apps/new"><Icon name="plus" size={14} />App</Link></div>
       {f.bar}
       <section className="pn">{live.length ? f.shown.length ? <AppTable apps={f.shown} /> : <div className="empty">Nothing matches.</div> : <div className="empty">No apps on your servers yet.</div>}</section>
+      <DockerApps />
       {bin.length > 0 && <Panel title="Trash" side={<span className="mu sm">Kept for 7 days</span>}>{bin.map((a) => (
         <div className="line" key={a.id} style={{ alignItems: 'center' }}><span className="grow"><b>{a.name}</b> <span className="mu sm">deleted {ago(a.deleted)} from {a.server}</span></span>
           <button className="btn sm" onClick={() => attempt(async () => watch((await post<Job>(`/apps/${a.id}/restore`)).id))}>Restore</button></div>

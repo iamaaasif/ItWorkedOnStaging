@@ -606,6 +606,7 @@ func (a *Agent) watchDown(ctx context.Context) {
 					down = append(down, strings.TrimSuffix(f[0], ".service"))
 				}
 			}
+			down = append(down, dockerDown(ctx)...)
 			a.down.Store(&down)
 		}
 		select {

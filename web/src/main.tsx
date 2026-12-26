@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { connectLive, get, go, post, useData, useLive, usePath, type App as AppT, type DO, type Product, type Server, type User } from './api'
 import { AppPage, Apps, NewApp } from './pages/Apps'
 import { BackupsPage } from './pages/Backups'
+import { DockerPage } from './pages/Docker'
 import { DomainsPage } from './pages/Domains'
 import { Login, Setup } from './pages/Gate'
 import { MailPage } from './pages/Mail'
@@ -47,11 +48,11 @@ class Screen extends Component<{ children: ReactNode }, { error: string }> {
 }
 
 function page(path: string) {
-  const [, a, b, c] = path.split('/')
+  const [, a, b, c, d, e] = path.split('/')
   switch (a) {
     case '': return <Overview />
     case 'products': return !b ? <Products /> : b === 'new' ? <NewProduct /> : <ProductPage key={b} id={+b} />
-    case 'servers': return !b ? <Servers /> : b === 'new' ? <NewServer /> : <ServerPage key={b} id={b} tab={c ?? ''} />
+    case 'servers': return !b ? <Servers /> : b === 'new' ? <NewServer /> : c === 'docker' && d ? <DockerPage key={b + d} sid={b} project={d} tab={e ?? ''} /> : <ServerPage key={b} id={b} tab={c ?? ''} />
     case 'apps': return !b ? <Apps /> : b === 'new' ? <NewApp /> : <AppPage key={b} id={+b} tab={c ?? ''} />
     case 'domains': return <DomainsPage />
     case 'backups': return <BackupsPage />

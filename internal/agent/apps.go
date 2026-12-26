@@ -892,6 +892,7 @@ func (a *Agent) emptyTrash(ctx context.Context) {
 		a.Log.Info("purged from trash", "app", e.Name())
 	}
 	purgeMail(limit)
+	a.emptyDockerTrash(limit)
 	apps, _ := os.ReadDir(a.AppsDir)
 	for _, e := range apps {
 		if f, err := a.openApp(e.Name()); err == nil {

@@ -181,7 +181,7 @@ func previewManage(p *Panel, ctx context.Context, target string) (*Preview, erro
 		return nil, err
 	}
 	pv.Notes = []string{"Nothing changes right now. From then on, what you do in the panel is carried out on this server.",
-		fmt.Sprintf("%d sites, %d apps and %d databases that the panel didn't make are on it. It never edits or deletes those.", len(f.Sites), len(f.Apps), len(f.Databases))}
+		fmt.Sprintf("%d sites, %d apps and %d databases that the panel didn't make are on it. It never edits or deletes those by itself. Docker apps can then be deployed, restarted and restored from their page.", len(f.Sites), len(f.Apps), len(f.Databases))}
 	pv.Notes = append(pv.Notes, f.Notes...)
 	pv.Notes = append(pv.Notes, "Take a snapshot of the droplet first.")
 	return pv, nil

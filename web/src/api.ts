@@ -53,12 +53,12 @@ export interface Store { id: number; name: string; kind: string; url: string; ke
 export interface Keep { last: number; daily: number; weekly: number; monthly: number }
 export type Every = 'hourly' | '6h' | 'daily' | 'weekly'
 export interface Plan {
-  id: number; kind: 'app' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
+  id: number; kind: 'app' | 'docker' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
   keep: Keep; paused: boolean; next: number; last: number; lastOk: number; error: string
 }
 export interface Point {
-  id: number; storeId: number; store: string; kind: 'app' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number
-  detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[] }
+  id: number; storeId: number; store: string; kind: 'app' | 'docker' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number
+  detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[]; docker?: { version: string; volumes: { name: string }[] | null; dbs: { service: string; names: string[] }[] | null } }
 }
 export interface Backups { stores: Store[]; plans: Plan[]; points: Point[] }
 export interface AppDatabase { id: number; appId: number; app: string; cluster: string; clusterName: string; engine: string; host: string; port: number; name: string; user: string }
@@ -88,6 +88,14 @@ export interface Survey {
   apps: { name: string; runner: string; dir: string; start: string; user: string; ports: number[] | null; state: string; memory: number; repo: string; branch: string }[] | null
   databases: { engine: string; name: string; bytes: number }[] | null
   mail: { software: string[] | null; domains: string[] | null; boxes: number } | null
+}
+export interface DockerContainer { id: string; name: string; service: string; image: string; state: string; health: string; status: string; ports: number[] | null; memory: number }
+export interface DockerList { docker: string; compose: boolean; apps: { project: string; dir?: string; containers: DockerContainer[] }[]; others: DockerContainer[] }
+export interface DockerSpec { project: string; dir: string; files: string[]; versionVar: string; vars: { key: string; value: string }[]; migrate?: string; health?: string; healthSecs: number; script?: string; back?: string }
+export interface DockerApp { id: number; serverId: string; server: string; project: string; productId: number; product: string; environment: Env; spec: DockerSpec }
+export interface DockerInfo {
+  project: string; dir?: string; containers: DockerContainer[]; version: string; suggest: DockerSpec; scripts: string[]; databases: string[]; volumes: string[]; outside: string[]; problem: string
+  services: { name: string; image: string; build: boolean }[]; history: { version: string; at: number; seen: boolean }[]
 }
 export interface CyberStatus { found: boolean; version: string; connected: boolean; since: number }
 export interface CyberSite { domain: string; package: string; owner: string; state: string; disk: string; cert: { until: number; public: boolean }; children: CyberSite[] | null }

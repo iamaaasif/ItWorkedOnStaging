@@ -3,6 +3,7 @@ package panel
 import (
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 type Alert struct {
@@ -52,6 +53,10 @@ func alerts(servers []Server, products []Product, do doData) []Alert {
 		}
 		if m := s.Metrics; m != nil {
 			for _, d := range m.Down {
+				if c, ok := strings.CutPrefix(d, "docker container "); ok {
+					bad = append(bad, Alert{"error", c + " is failing on " + s.Name, "This container keeps restarting or fails its health check.", link + "/docker"})
+					continue
+				}
 				bad = append(bad, Alert{"error", d + " is down on " + s.Name, "It stopped and didn't come back by itself.", link})
 			}
 			if m.Reboot {

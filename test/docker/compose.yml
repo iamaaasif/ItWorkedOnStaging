@@ -1,0 +1,38 @@
+# The usual shape: images from a registry, one version for all, migrations
+# behind a profile, a database with an init script.
+x-app: &app
+  env_file: .env
+  restart: unless-stopped
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./init.sh:/docker-entrypoint-initdb.d/10-role.sh:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U shop']
+      interval: 2s
+      retries: 20
+  migrate:
+    <<: *app
+    image: ${SHOP_REGISTRY}/shop-migrate:${SHOP_TAG}
+    restart: 'no'
+    profiles: ['migrate']
+    depends_on: { postgres: { condition: service_healthy } }
+  api:
+    <<: *app
+    image: ${SHOP_REGISTRY}/shop-api:${SHOP_TAG}
+    ports: ['127.0.0.1:4000:4000']
+    volumes: ['files:/data']
+    depends_on: [postgres]
+  worker:
+    <<: *app
+    image: ${SHOP_REGISTRY}/shop-api:${SHOP_TAG}
+    environment: { ROLE: worker }
+volumes:
+  pg-data:
+  files:

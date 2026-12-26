@@ -56,6 +56,9 @@ func init() {
 		"cyberpanel.site":  {previewCyberSiteDelete, runCyberSiteDelete},
 		"database.remove":  {previewDatabaseRemove, runDatabaseRemove},
 		"database.sql":     {previewSQL, runSQL},
+		"docker.remove":    {previewDockerRemove, runDockerRemove},
+		"docker.restore":   {previewDockerRestore, runDockerRestore},
+		"docker.stop":      {previewDockerStop, runDockerStop},
 		"domain.remove":    {previewDomainRemove, runDomainRemove},
 		"domain.takeover":  {previewTakeover, runTakeover},
 		"droplet.destroy":  {previewDropletDestroy, runDropletDestroy},
@@ -343,11 +346,11 @@ func previewProductDelete(p *Panel, ctx context.Context, target string) (*Previe
 	}
 	pv := &Preview{Title: "Delete " + v.Name, Type: v.Name, Verb: "Delete product", TwoFA: true}
 	var apps, vars int
-	if err := p.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM apps WHERE product_id=?), (SELECT count(*) FROM env_vars WHERE product_id=? AND app_id=0)", id, id).Scan(&apps, &vars); err != nil {
+	if err := p.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM apps WHERE product_id=?)+(SELECT count(*) FROM docker_apps WHERE product_id=?), (SELECT count(*) FROM env_vars WHERE product_id=? AND app_id=0)", id, id, id).Scan(&apps, &vars); err != nil {
 		return nil, err
 	}
 	if apps > 0 {
-		pv.Block = fmt.Sprintf("%s still has %d apps, counting ones in the trash. Delete those first; trashed apps are purged after %d days.", v.Name, apps, wire.TrashDays)
+		pv.Block = fmt.Sprintf("%s still has %d apps, counting ones in the trash. Delete those first, or move Docker apps to another product; trashed apps are purged after %d days.", v.Name, apps, wire.TrashDays)
 		return pv, nil
 	}
 	pv.Goes = []string{"The product " + v.Name, fmt.Sprintf("%d shared env vars and their history", vars)}
@@ -412,6 +415,8 @@ func runServerRemove(p *Panel, ctx context.Context, s *session, target string) (
 		"DELETE FROM mail_domains WHERE server_id=?",
 		"DELETE FROM mail_servers WHERE server_id=?",
 		"DELETE FROM plans WHERE server_id=?",
+		"DELETE FROM plans WHERE kind='docker' AND app_id IN (SELECT id FROM docker_apps WHERE server_id=?)",
+		"DELETE FROM docker_apps WHERE server_id=?",
 		"DELETE FROM tags WHERE kind='server' AND ref=?",
 		"DELETE FROM servers WHERE id=?",
 	} {

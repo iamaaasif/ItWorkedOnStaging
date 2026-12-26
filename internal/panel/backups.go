@@ -208,7 +208,7 @@ func (p *Panel) handleStoreKey(w http.ResponseWriter, r *http.Request, s *sessio
 
 type Plan struct {
 	ID       int64     `json:"id"`
-	Kind     string    `json:"kind"` // app, mail, server or panel
+	Kind     string    `json:"kind"` // app, docker, mail, server or panel
 	AppID    int64     `json:"appId"`
 	ServerID string    `json:"serverId"`
 	Name     string    `json:"name"`
@@ -231,9 +231,9 @@ func (p *Panel) plans(ctx context.Context, where string, args ...any) ([]Plan, e
 			return err
 		}
 		return json.Unmarshal([]byte(keep), &v.Keep)
-	}, `SELECT p.id,p.kind,p.app_id,p.server_id,CASE p.kind WHEN 'app' THEN coalesce(a.name,'') WHEN 'mail' THEN coalesce(s.name,'') WHEN 'server' THEN coalesce(s.name,'') ELSE 'This panel' END,
+	}, `SELECT p.id,p.kind,p.app_id,p.server_id,CASE p.kind WHEN 'app' THEN coalesce(a.name,'') WHEN 'docker' THEN coalesce(k.project,'') WHEN 'mail' THEN coalesce(s.name,'') WHEN 'server' THEN coalesce(s.name,'') ELSE 'This panel' END,
 		p.store_id,t.name,p.every,p.at_hour,p.keep,p.paused,p.next_at,p.last_at,p.last_ok,p.last_error
-		FROM plans p JOIN stores t ON t.id=p.store_id LEFT JOIN apps a ON a.id=p.app_id AND p.kind='app' LEFT JOIN servers s ON s.id=p.server_id
+		FROM plans p JOIN stores t ON t.id=p.store_id LEFT JOIN apps a ON a.id=p.app_id AND p.kind='app' LEFT JOIN docker_apps k ON k.id=p.app_id AND p.kind='docker' LEFT JOIN servers s ON s.id=p.server_id
 		WHERE `+where+` AND coalesce(a.deleted_at,0)=0 ORDER BY 5`, args...)
 }
 
@@ -269,6 +269,12 @@ func (p *Panel) handlePlanSave(w http.ResponseWriter, r *http.Request, s *sessio
 			return err
 		}
 		name, in.ServerID = a.Name, ""
+	case "docker":
+		a, err := p.dockerApp(r.Context(), in.AppID)
+		if err != nil {
+			return err
+		}
+		name, in.ServerID = a.Project, ""
 	case "mail":
 		sv, err := p.server(r.Context(), in.ServerID)
 		if err != nil {
@@ -333,7 +339,7 @@ func (p *Panel) runPlans(ctx context.Context) error {
 
 // startBackup runs a plan now. A plan without an ID is a single backup.
 func (p *Panel) startBackup(ctx context.Context, v Plan, who string) (*Job, error) {
-	server := v.ServerID
+	server, app := v.ServerID, int64(0)
 	title := "Back up mail on " + v.Name
 	switch v.Kind {
 	case "app":
@@ -341,7 +347,13 @@ func (p *Panel) startBackup(ctx context.Context, v Plan, who string) (*Job, erro
 		if err != nil {
 			return nil, err
 		}
-		server, title = a.ServerID, "Back up "+a.Name
+		server, app, title = a.ServerID, a.ID, "Back up "+a.Name
+	case "docker":
+		a, err := p.dockerApp(ctx, v.AppID)
+		if err != nil {
+			return nil, err
+		}
+		server, title = a.ServerID, "Back up "+a.Project+" on "+a.Server
 	case "server":
 		title = "Back up the settings of " + v.Name
 	case "panel":
@@ -351,7 +363,7 @@ func (p *Panel) startBackup(ctx context.Context, v Plan, who string) (*Job, erro
 	if who != "Schedule" {
 		why = "by hand"
 	}
-	return p.start(Job{Kind: "backup", Title: title, AppID: v.AppID, ServerID: server, By: who}, func(ctx context.Context, out func(wire.Progress)) error {
+	return p.start(Job{Kind: "backup", Title: title, AppID: app, ServerID: server, By: who}, func(ctx context.Context, out func(wire.Progress)) error {
 		err := p.backup(ctx, v.Kind, v.AppID, v.ServerID, v.StoreID, v.Keep, why, out)
 		if v.ID == 0 || p.ctx.Err() != nil {
 			return err
@@ -384,6 +396,16 @@ func (p *Panel) handleBackupNow(w http.ResponseWriter, r *http.Request, s *sessi
 	switch v.Kind {
 	case "app":
 		if err := p.busy(r.Context(), v.AppID); err != nil {
+			return err
+		}
+	case "docker":
+		a, err := p.dockerApp(r.Context(), v.AppID)
+		if err != nil {
+			return err
+		}
+		if sv, err := p.server(r.Context(), a.ServerID); err != nil {
+			return err
+		} else if err := p.manageable(sv); err != nil {
 			return err
 		}
 	case "mail", "server":
@@ -429,12 +451,13 @@ type Point struct {
 
 // detail is what is needed to bring an app back after it was forgotten here.
 type detail struct {
-	Spec        *wire.AppSpec `json:"spec,omitempty"`
-	DBs         []pointDB     `json:"dbs,omitempty"`
-	Environment string        `json:"environment,omitempty"`
-	Live        string        `json:"live,omitempty"`
-	URL         string        `json:"url,omitempty"`
-	Boxes       []string      `json:"boxes,omitempty"`
+	Spec        *wire.AppSpec      `json:"spec,omitempty"`
+	DBs         []pointDB          `json:"dbs,omitempty"`
+	Environment string             `json:"environment,omitempty"`
+	Live        string             `json:"live,omitempty"`
+	URL         string             `json:"url,omitempty"`
+	Boxes       []string           `json:"boxes,omitempty"`
+	Docker      *wire.DockerDetail `json:"docker,omitempty"`
 }
 
 type pointDB struct {
@@ -487,6 +510,9 @@ func (p *Panel) handleBackups(w http.ResponseWriter, r *http.Request, s *session
 	where, args := "1=1", []any{}
 	if app := r.URL.Query().Get("app"); app != "" {
 		where, args = "s.kind='app' AND s.app_id=?", []any{targetID(app)}
+	}
+	if app := r.URL.Query().Get("docker"); app != "" {
+		where, args = "s.kind='docker' AND s.app_id=?", []any{targetID(app)}
 	}
 	points, err := p.points(ctx, where, args...)
 	if err != nil {
@@ -545,6 +571,13 @@ func (p *Panel) backup(ctx context.Context, kind string, app int64, server strin
 		if err := p.call(ctx, server, wire.OpBackupRun, req, &res, progress(out)); err != nil {
 			return err
 		}
+	case "docker":
+		a, got, err := p.backupDocker(ctx, app, st, keep, out)
+		if err != nil {
+			return err
+		}
+		server, name, folder = a.ServerID, a.Project, dockerFolder(a)
+		res, d.Docker = got.BackupResult, &got.Detail
 	case "mail":
 		sv, err := p.server(ctx, server)
 		if err != nil {
@@ -976,10 +1009,10 @@ func (p *Panel) handleBackupDownload(w http.ResponseWriter, r *http.Request, s *
 	switch {
 	case pt.Kind == "app":
 		req.App = pt.Detail.Spec.Name
-	case pt.Kind != "server":
+	case pt.Kind != "server" && pt.Kind != "docker":
 		return userErr(400, "Only backups of apps and of server settings can be downloaded.")
 	case !s.canDestroy():
-		return userErr(http.StatusForbidden, "Only owners and admins can do this. A server's settings hold its keys.")
+		return userErr(http.StatusForbidden, "Only owners and admins can do this. This backup holds keys and passwords.")
 	}
 	if part == "files" {
 		name += ".zip"

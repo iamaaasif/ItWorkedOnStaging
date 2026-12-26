@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { api, go, post, useData, type DO, type Domain, type Env, type Product, type ProductLink } from '../api'
 import { Err, Field, Icon, Link, Loading, Panel, Tone, useAction, useShell } from '../ui'
 import { AppTable } from './Apps'
+import { DockerApps } from './Docker'
 import { EnvEditor } from './EnvEditor'
 import { ProductCards } from './Overview'
 import { AppHealth, sizes } from './Platform'
@@ -57,6 +58,7 @@ export function ProductPage({ id }: { id: number }) {
         {(['production', 'staging'] as const).map((e) => <button key={e} className={`btn ${env === e ? 'pri' : ''}`} aria-pressed={env === e} onClick={() => setEnv(e)}>{e === 'production' ? 'Production' : 'Staging'}</button>)}
       </div>
       <Panel title={`Apps in ${env}`}>{apps.length ? <AppTable apps={apps} hideProduct /> : <div className="empty">No apps in {env} yet.</div>}</Panel>
+      <DockerApps product={id} env={env} />
       <Linked id={id} env={env} apps={apps.map((a) => a.id)} />
       <EnvEditor key={env} title="Shared env vars" hint={`Every ${env} app of ${p.name} on your servers gets these. An app can override one by setting the same name.`} scope={{ product: id, app: 0, env }} />
       <Panel title="Danger zone"><div className="pad row between"><span className="mu">A product can be deleted once it has no apps.</span><button className="btn dan" onClick={() => destroy('product.delete', String(id), () => go('/products'))}>Delete product…</button></div></Panel>

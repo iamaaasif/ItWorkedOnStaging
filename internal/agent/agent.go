@@ -176,6 +176,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if a.mode() != wire.ModeWatch {
 		a.recover(ctx)
+		go a.recoverDocker(ctx)
 	}
 	go func() {
 		for {
@@ -319,6 +320,37 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.CyberBox) (any, error) { return nil, a.cyberBoxSave(ctx, r) })
 	case wire.OpCyberBoxDelete:
 		return into(body, func(r wire.CyberBox) (any, error) { return nil, a.cyberBoxDelete(ctx, r.Address) })
+
+	case wire.OpDockerList:
+		return a.dockerList(ctx)
+	case wire.OpDockerInfo:
+		return into(body, func(r wire.DockerRef) (any, error) { return a.dockerInfo(ctx, r) })
+	case wire.OpDockerLogs:
+		return into(body, func(r wire.DockerAction) (any, error) { return nil, a.dockerLogs(ctx, r, emit) })
+	case wire.OpDockerEnv:
+		return into(body, func(r wire.DockerRef) (any, error) { return a.dockerEnv(ctx, r) })
+	case wire.OpDockerFile:
+		return into(body, func(r wire.DockerRef) (any, error) { return a.dockerFile(ctx, r) })
+	case wire.OpDockerAction:
+		return into(body, func(r wire.DockerAction) (any, error) { return nil, a.dockerAction(ctx, r) })
+	case wire.OpDockerDeploy:
+		return into(body, func(r wire.DockerDeploy) (any, error) { return a.dockerDeploy(ctx, r, emit) })
+	case wire.OpDockerEnvSave:
+		return into(body, func(r wire.DockerEnvSave) (any, error) { return nil, a.dockerEnvSave(ctx, r, emit) })
+	case wire.OpDockerSave:
+		return into(body, func(r wire.DockerFileSave) (any, error) { return nil, a.dockerFileSave(ctx, r, emit) })
+	case wire.OpDockerCreate:
+		return into(body, func(r wire.DockerCreate) (any, error) { return a.dockerCreate(ctx, r) })
+	case wire.OpDockerRemove:
+		return into(body, func(r wire.DockerSpec) (any, error) { return nil, a.dockerRemove(ctx, r, emit) })
+	case wire.OpDockerInstall:
+		return nil, a.installDocker(ctx, emit)
+	case wire.OpDockerLogin:
+		return into(body, func(r wire.DockerLogin) (any, error) { return nil, dockerLogin(ctx, r) })
+	case wire.OpDockerBackup:
+		return into(body, func(r wire.DockerBackup) (any, error) { return a.dockerBackup(ctx, r, emit) })
+	case wire.OpDockerRestore:
+		return into(body, func(r wire.DockerRestore) (any, error) { return nil, a.dockerRestore(ctx, r, emit) })
 
 	case wire.OpServiceAction:
 		return into(body, func(r wire.ServiceAction) (any, error) { return nil, serviceAction(ctx, r) })

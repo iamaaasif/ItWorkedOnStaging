@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ago, api, bytes, go, post, useData, when, type App, type Backups, type Every, type Job, type Keep, type MailServer, type Plan, type Point, type Product, type Server, type Store } from '../api'
+import { ago, api, bytes, go, post, useData, when, type App, type Backups, type DockerApp, type Every, type Job, type Keep, type MailServer, type Plan, type Point, type Product, type Server, type Store } from '../api'
 import { Check, Code2FA, Copy, Err, Field, Icon, Link, Loading, Modal, Panel, Tone, useAction, useShell } from '../ui'
 import { ServerSelect } from './Domains'
 
@@ -16,10 +16,14 @@ function planWord(p: Plan) {
 }
 const why: Record<string, string> = { schedule: 'on schedule' }
 
+/** What a backup page is about, when not all of it. */
+interface One { kind: 'app' | 'docker'; id: number }
+
 /** All backups, or those of one app. */
-export function BackupsPage({ app }: { app?: App }) {
+export function BackupsPage({ app: own, docker }: { app?: App; docker?: DockerApp }) {
+  const app: One | undefined = own ? { kind: 'app', id: own.id } : docker && { kind: 'docker', id: docker.id }
   const { attempt, watch, destroy, user } = useShell()
-  const { data, error, reload } = useData<Backups>(`/backups${app ? `?app=${app.id}` : ''}`, ['backup', 'job'])
+  const { data, error, reload } = useData<Backups>(`/backups${app ? `?${app.kind}=${app.id}` : ''}`, ['backup', 'job'])
   const servers = useData<Server[]>('/servers', ['server'])
   const [plan, setPlan] = useState<Plan | 'new' | null>(null)
   const [adding, setAdding] = useState(false)
@@ -28,7 +32,7 @@ export function BackupsPage({ app }: { app?: App }) {
   const [find, setFind] = useState('')
   if (!data) return <Loading error={error} retry={reload} />
   const { stores } = data
-  const plans = data.plans.filter((p) => !app || p.appId === app.id && p.kind === 'app')
+  const plans = data.plans.filter((p) => !app || p.appId === app.id && p.kind === app.kind)
   const points = data.points.filter((p) => p.name.toLowerCase().includes(find.toLowerCase()))
   const unsaved = stores.filter((s) => !s.keySaved)
   const run = (body: object) => attempt(async () => watch((await post<Job>('/backups/run', body)).id))
@@ -37,7 +41,7 @@ export function BackupsPage({ app }: { app?: App }) {
       {!app && <div className="row between"><h1>Backups</h1>{stores.length > 0 && <button className="btn pri" onClick={() => setPlan('new')}><Icon name="plus" size={14} />Schedule</button>}</div>}
       {unsaved.map((s) => <div key={s.id} className="note wa row between"><span className="grow">Save the recovery key of {s.name} somewhere outside this panel. If the panel is ever lost, the backups can't be opened without it.</span><button className="btn sm" onClick={() => setKey(s)}>Show the key</button></div>)}
       {!stores.length ? <section className="pn empty"><b style={{ color: 'var(--fg)' }}>Add a place for backups</b><span>Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 bucket. Backups are encrypted before they leave the server.</span>{user.role === 'owner' && <button className="btn pri" onClick={() => setAdding(true)}>Add a destination</button>}</section> : <>
-        <Panel title="Schedules" side={app && <><button className="btn sm" onClick={() => run({ kind: 'app', appId: app.id, storeId: plans[0]?.storeId ?? stores[0].id })}>Back up now</button><button className="btn sm" onClick={() => setPlan('new')}><Icon name="plus" size={13} />Schedule</button></>}>
+        <Panel title="Schedules" side={app && <><button className="btn sm" onClick={() => run({ kind: app.kind, appId: app.id, storeId: plans[0]?.storeId ?? stores[0].id })}>Back up now</button><button className="btn sm" onClick={() => setPlan('new')}><Icon name="plus" size={13} />Schedule</button></>}>
           {!plans.length ? <div className="empty">{app ? "This app isn't backed up on a schedule." : 'Nothing is backed up on a schedule.'}</div> : <div className="scroll"><table style={{ minWidth: 700 }}><thead><tr><th>What</th><th>When</th><th>Last</th><th>Next</th><th /></tr></thead><tbody>{plans.map((p) => (
             <tr key={p.id}><td><b>{p.kind === 'mail' ? `Mail on ${p.name}` : p.kind === 'server' ? `Settings of ${p.name}` : p.name}</b><div className="mu sm">to {p.store}</div></td><td>{planWord(p)}</td>
               <td>{p.error ? <Tone level="er"><span className="wrap sm">{p.error}</span></Tone> : p.lastOk ? <Tone level="ok">{ago(p.lastOk)}</Tone> : <span className="mu">Not yet</span>}</td>
@@ -106,11 +110,12 @@ function KeyModal({ store, onClose }: { store: Store; onClose: () => void }) {
   )
 }
 
-function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: App; stores: Store[]; onClose: () => void; onDone: () => void }) {
+function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: One; stores: Store[]; onClose: () => void; onDone: () => void }) {
   const { data: apps } = useData<App[]>(old || app ? null : '/apps')
+  const { data: dockers } = useData<DockerApp[]>(old || app ? null : '/docker')
   const { data: mail } = useData<MailServer[]>(old || app ? null : '/mail')
   const { data: servers } = useData<Server[]>(old || app ? null : '/servers')
-  const [what, setWhat] = useState(old ? `${old.kind}:${old.appId || old.serverId}` : app ? `app:${app.id}` : '')
+  const [what, setWhat] = useState(old ? `${old.kind}:${old.appId || old.serverId}` : app ? `${app.kind}:${app.id}` : '')
   const [f, set] = useState({ storeId: old?.storeId ?? stores[0].id, every: old?.every ?? ('daily' as Every), paused: old?.paused ?? false })
   const start = localTime(old?.atHour ?? 20, old?.every ?? 'daily')
   const [day, setDay] = useState(old?.every === 'weekly' ? start.day : 0)
@@ -122,7 +127,7 @@ function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: App
     const [kind, id] = what.split(':')
     let atHour = f.every === 'hourly' ? 0 : f.every === '6h' ? hour % 6 : hour
     if (f.every === 'weekly') atHour = Array.from({ length: 7 }, (_, d) => d * 24 + hour).find((x) => localTime(x, 'weekly').day === day)!
-    await api('PUT', '/backups/plan', { ...f, kind, appId: kind === 'app' ? +id : 0, serverId: kind === 'mail' || kind === 'server' ? id : '', atHour, keep })
+    await api('PUT', '/backups/plan', { ...f, kind, appId: kind === 'app' || kind === 'docker' ? +id : 0, serverId: kind === 'mail' || kind === 'server' ? id : '', atHour, keep })
     onDone()
   }
   const num = (k: keyof Keep, label: string) => <Field label={label}><input className="inp" type="number" min={k === 'last' ? 1 : 0} max={1000} required value={keep[k]} onChange={(e) => setKeep({ ...keep, [k]: +e.target.value })} /></Field>
@@ -131,6 +136,7 @@ function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: App
       <form className="col" onSubmit={(e) => { e.preventDefault(); act.run(save) }}>
         {!old && !app && <Field label="Back up"><select className="inp" required value={what} onChange={(e) => setWhat(e.target.value)}><option value="">Pick one</option>
           <optgroup label="Apps, with their databases">{apps?.filter((a) => !a.deleted).map((a) => <option key={a.id} value={`app:${a.id}`}>{a.name} ({a.environment})</option>)}</optgroup>
+          {!!dockers?.length && <optgroup label="Docker apps, with volumes and databases">{dockers.map((a) => <option key={a.id} value={`docker:${a.id}`}>{a.project} on {a.server} ({a.environment})</option>)}</optgroup>}
           {!!mail?.some((m) => m.host) && <optgroup label="Mailboxes">{mail.filter((m) => m.host).map((m) => <option key={m.serverId} value={`mail:${m.serverId}`}>Mail on {m.server}</option>)}</optgroup>}
           {!!servers?.length && <optgroup label="Server settings: web server, PHP, firewall, SSH, certificates">{servers.filter((s) => s.enrolled && !s.destroyed && s.hello.mode !== 'watch').map((s) => <option key={s.id} value={`server:${s.id}`}>Settings of {s.name}</option>)}</optgroup>}
           <option value="panel:">This panel</option></select></Field>}
@@ -154,13 +160,15 @@ function PointModal({ p, servers, onClose, reload }: { p: Point; servers: Server
   const act = useAction()
   const { data: apps } = useData<App[]>('/apps')
   const { data: products } = useData<Product[]>('/products')
-  const [mode, setMode] = useState<'' | 'copy' | 'recover' | 'box'>('')
+  const [mode, setMode] = useState<'' | 'copy' | 'recover' | 'box' | 'docker'>('')
   const [f, set] = useState({ name: `${p.name}-copy`.slice(0, 28), productId: 0, serverId: '', environment: 'staging', host: '' })
   const [box, setBox] = useState(p.detail.boxes?.[0] ?? '')
   const app = apps?.find((a) => a.id === p.appId && !a.deleted)
   const home = servers?.find((s) => s.id === (app?.serverId ?? p.serverId))
   const lost = !!app && !!home?.destroyed
   const over = (part: string) => { onClose(); destroy('backup.restore', `${p.id}:${part}`, reload) }
+  const dk = p.kind === 'docker' ? p.detail.docker : undefined
+  const dock = (part: string) => { onClose(); destroy('docker.restore', `${p.id}:${part}`, reload) }
   const hasDB = !!p.detail.dbs?.length
   return (
     <Modal title={`${p.name}, ${when(p.at)}`} onClose={onClose}>
@@ -173,6 +181,17 @@ function PointModal({ p, servers, onClose, reload }: { p: Point; servers: Server
         <div className="col tight"><b>Restore as a new app</b><span className="mu sm">Next to the live one, on any server. Good for trying things out.</span><div><button className="btn" onClick={() => { set({ ...f, productId: app?.productId ?? products?.[0]?.id ?? 0, serverId: lost ? '' : home?.id ?? '' }); setMode('copy') }}>Restore as a copy</button></div></div>
         <div className="col tight"><b>Download</b><div className="row"><a className="btn" href={`/api/backups/${p.id}/download?part=files`} download>Files (.zip)</a>{p.detail.dbs?.map((d) => <a key={d.name} className="btn" href={`/api/backups/${p.id}/download?part=${d.name}`} download>{d.name} (.sql)</a>)}</div></div>
       </>}
+      {mode === '' && dk && <>
+        <span className="mu sm">{[dk.version && `Version ${dk.version}`, dk.dbs?.length && `databases in ${dk.dbs.map((d) => d.service).join(', ')}`, dk.volumes?.length && `volumes ${dk.volumes.map((v) => v.name).join(', ')}`].filter(Boolean).join(' · ')}</span>
+        <div className="col tight"><b>Put it back over the live app</b><span className="mu sm">What is there now is backed up first. The app is off while its data is put back.</span><div className="row"><button className="btn dan" onClick={() => dock('all')}>Everything…</button><button className="btn" onClick={() => dock('files')}>Compose file, .env and version only…</button>{!!(dk.dbs?.length || dk.volumes?.length) && <button className="btn" onClick={() => dock('data')}>Data only…</button>}</div></div>
+        <div className="col tight"><b>Bring it up on another server</b><span className="mu sm">With its .env, data and version. Docker is installed there if needed. For private images, log in to the registry there first.</span><div><button className="btn" onClick={() => { set({ ...f, serverId: '', environment: 'production' }); setMode('docker') }}>Pick a server</button></div></div>
+        <div className="col tight"><b>Download</b><div><a className="btn" href={`/api/backups/${p.id}/download?part=files`} download>Everything (.zip)</a></div></div>
+      </>}
+      {mode === 'docker' && <form className="col" onSubmit={(e) => { e.preventDefault(); act.run(async () => { const j = await post<Job>(`/backups/${p.id}/docker`, { serverId: f.serverId, environment: f.environment }); onClose(); watch(j.id) }) }}>
+        <div className="note wa">The copy starts with the same .env. If the first one still runs, both would work with the same outside services, such as payment and message accounts.</div>
+        <div className="fields"><ServerSelect servers={servers} value={f.serverId} set={(serverId) => set({ ...f, serverId })} /><Field label="Environment"><select className="inp" value={f.environment} onChange={(e) => set({ ...f, environment: e.target.value })}><option value="production">Production</option><option value="staging">Staging</option></select></Field></div>
+        <div className="row"><button className="btn pri" disabled={act.busy}>Bring it up</button><button type="button" className="btn" onClick={() => setMode('')}>Back</button></div>
+      </form>}
       {mode === '' && p.kind === 'mail' && !!p.detail.boxes?.length && <form className="col" onSubmit={(e) => { e.preventDefault(); onClose(); destroy('mail.restore', `${p.id}:${box}`) }}>
         <Field label="Bring back the mail of" hint="The mailbox goes back to how it was then. Its present mail is kept in the server's trash for 7 days."><select className="inp" value={box} onChange={(e) => setBox(e.target.value)}>{p.detail.boxes.map((b) => <option key={b}>{b}</option>)}</select></Field><div><button className="btn pri" disabled={act.busy}>Restore mail…</button></div>
       </form>}

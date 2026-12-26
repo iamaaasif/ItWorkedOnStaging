@@ -36,8 +36,15 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 
 // stream executes a program and hands over its output line by line.
 func stream(ctx context.Context, line func(string), name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "SYSTEMD_COLORS=0")
+	return streamCmd(ctx, line, exec.CommandContext(ctx, name, args...))
+}
+
+// streamCmd is stream for a command that needs more setup.
+func streamCmd(ctx context.Context, line func(string), cmd *exec.Cmd) error {
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "SYSTEMD_COLORS=0")
 	cmd.WaitDelay = 5 * time.Second
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw

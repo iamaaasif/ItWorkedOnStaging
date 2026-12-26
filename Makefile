@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web panel agent deb package helpers test box cyberpanel e2e dev clean
+.PHONY: all web panel agent deb package helpers test box docker cyberpanel e2e dev clean
 all: web panel agent
 
 web:
@@ -34,6 +34,10 @@ e2e: panel agent helpers
 # The agent's own tests, inside a container. PATTERN picks some of them.
 box: helpers
 	bash test/box.sh '$(PATTERN)'
+
+# Docker apps, with a real Docker inside a container.
+docker:
+	bash test/docker.sh '$(PATTERN)'
 
 # The agent against CyberPanel's own code. Needs Docker and GitHub.
 cyberpanel: panel agent
