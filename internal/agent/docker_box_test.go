@@ -127,6 +127,39 @@ func TestDockerExisting(t *testing.T) {
 	}
 }
 
+func TestDockerKeepDatabase(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	// A fixed dependency need not exist in the release registry. Another
+	// project can also move its local tag while the database is running.
+	b.sh(`set -eu
+cd /opt/shop
+export SHOP_REGISTRY=127.0.0.1:5000/shop SHOP_TAG=1.0
+db=$SHOP_REGISTRY/local-db:16
+docker tag pgvector/pgvector:pg16 "$db"
+sed -i "s|pgvector/pgvector:pg16|$db|" compose.yml
+docker compose up -d --wait postgres
+docker tag "$SHOP_REGISTRY/shop-api:1.0" "$db"`)
+	s := b.shopSpec()
+	const snapshot = "docker inspect -f '{{.Id}} {{.State.StartedAt}}' shop-postgres-1"
+	db := b.sh(snapshot)
+	// A broken first release cannot be a rollback target. Its healthy
+	// dependencies still have to be preserved during the repair.
+	b.sh("docker stop -t 1 shop-worker-1")
+	b.must(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, nil)
+	b.shopIs("1.1")
+	for _, rel := range b.a.dockerHistory(s.Project) {
+		if rel.Version == "1.0" {
+			t.Fatal("broken release saved as rollback target")
+		}
+	}
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "2.0-broken"}, "Version 1.1 runs again")
+	b.shopIs("1.1")
+	if b.sh(snapshot) != db || b.shopSQL("SELECT count(*) FROM migrations") != "3" {
+		t.Fatal("the database changed during an app deploy or recovery")
+	}
+}
+
 func TestDockerDeploy(t *testing.T) {
 	b := newDockerBox(t)
 	b.freshShop("1.0")

@@ -68,7 +68,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
   if (!data) return <><Link href={`/servers/${sid}/docker`} className="sm">← Docker on this server</Link><Loading error={error} retry={reload} /></>
   const { info, app, server: s } = data
   const watching = s.hello.mode === 'watch'
-  const [t, w] = appState(info.containers, info.versionConflict)
+  const [t, w] = appState(info.containers, info.versionConflict, info.missingServices)
   const logOf = (x: string) => { setTarget(x); go(`${base}/logs`) }
   return (
     <>
@@ -81,6 +81,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       </div>
       {watching && <div className="note">{s.name} is watch-only, so you can look at everything here but not change it. Allow changes on <Link href={`/servers/${sid}`}>its page</Link>.</div>}
       {info.versionConflict && <div className="note wa">The containers disagree on the release. Check each image before deploying or going back.</div>}
+      {!!info.missingServices?.length && <div className="note wa">Missing required containers for {info.missingServices.join(', ')}. Check the service and replica counts in Compose.</div>}
       {info.problem && <div className="note wa">The compose file can't be used: {info.problem}. Status, logs and restarts still work.</div>}
       <nav className="tabs" aria-label="App sections">{SECTIONS.map(([k, l]) => <Link key={k} href={`${base}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
       {tab === '' && <>

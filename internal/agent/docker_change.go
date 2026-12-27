@@ -93,7 +93,7 @@ func nowRunning(ctx context.Context, s wire.DockerSpec) (vars []wire.EnvVar, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	got, _, err := activeRelease(ctx, s, f, in)
+	got, _, _, err := activeRelease(ctx, s, f, in)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -165,7 +165,9 @@ func (a *Agent) dockerDeploy(ctx context.Context, d wire.DockerDeploy, emit func
 		// not become a rollback target on the next deployment.
 		if err := verifyContainers(ctx, s, old, func(string) {}, false); err != nil {
 			if d.Back != wire.DockerBefore {
-				old, was = nil, nil
+				// Keep the inspection for dependency checks, even though
+				// this release is not eligible for rollback.
+				old = nil
 			}
 		} else if err := a.addDockerHistory(s.Project, wire.DockerRelease{Version: oldVersion, Vars: prior, At: rel.At - 1, Seen: true}); err != nil {
 			return nil, err
@@ -271,8 +273,13 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 	if s.VersionVar != "" {
 		vars = merge(vars, map[string]string{s.VersionVar: rel.Version})
 	}
+	pull, change, err := releaseTargets(ctx, s, vars, was)
+	if err != nil {
+		return err
+	}
 	if err := timed(emit, "Pull images", func(line func(string)) error {
-		if err := said(ctx, line, compose(ctx, s.DockerRef, vars, "pull", "--quiet", "--ignore-buildable")); err != nil {
+		args := append([]string{"pull", "--quiet", "--ignore-buildable"}, pull...)
+		if err := said(ctx, line, compose(ctx, s.DockerRef, vars, args...)); err != nil {
 			return err
 		}
 		if s.Migrate != "" && !back { // it is usually behind a profile, so named on its own
@@ -284,7 +291,11 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 	}
 	if s.Migrate != "" && !back {
 		if err := timed(emit, "Migrate", func(line func(string)) error {
-			return said(ctx, line, compose(ctx, s.DockerRef, vars, "run", "--rm", "-T", s.Migrate))
+			args := []string{"run", "--rm", "-T"}
+			if len(change) > 0 {
+				args = append(args, "--no-deps")
+			}
+			return said(ctx, line, compose(ctx, s.DockerRef, vars, append(args, s.Migrate)...))
 		}); err != nil {
 			return fmt.Errorf("%w. Nothing was restarted", err)
 		}
@@ -295,14 +306,14 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 		return err
 	}
 	defer os.Remove(mark)
-	err := setVersion(s, rel.Version)
+	err = setVersion(s, rel.Version)
 	if err == nil {
-		err = a.dockerUp(ctx, s, vars, emit, "Restart")
+		err = a.dockerUp(ctx, s, vars, emit, "Restart", change...)
 	}
 	if err == nil {
 		return nil
 	}
-	if len(was) == 0 {
+	if len(was) == 0 || (s.VersionVar != "" && value(old, s.VersionVar) == "") {
 		return err
 	}
 	// Whatever went wrong, also a cancelled job, what ran before comes back.
@@ -321,7 +332,27 @@ func (a *Agent) dockerGoBack(ctx context.Context, s wire.DockerSpec, old []wire.
 	if s.VersionVar != "" && value(old, s.VersionVar) == "" {
 		return errors.New("the previous containers had no single version to restore")
 	}
+	// On restart only the release variables survived. Use the containers we
+	// see now to check dependencies, never to retag the previous images.
+	current := was
+	if was == nil && s.VersionVar != "" {
+		list, err := containers(ctx, s.Project)
+		if err != nil {
+			return err
+		}
+		current, err = inspect(ctx, list)
+		if err != nil {
+			return err
+		}
+	}
+	pull, change, err := releaseTargets(ctx, s, old, current)
+	if err != nil {
+		return err
+	}
 	for _, c := range was { // a name such as app:latest means the new image by now
+		if len(pull) > 0 && !slices.Contains(pull, c.Config.Labels[serviceKey]) {
+			continue
+		}
 		if ref := c.Config.Image; ref != "" && !strings.Contains(ref, "@") && !strings.HasPrefix(ref, "sha256:") {
 			_, _ = run(ctx, "docker", "tag", c.Image, ref)
 		}
@@ -331,14 +362,18 @@ func (a *Agent) dockerGoBack(ctx context.Context, s wire.DockerSpec, old []wire.
 			return err
 		}
 	}
-	return a.dockerUp(ctx, s, old, emit, "Go back")
+	return a.dockerUp(ctx, s, old, emit, "Go back", change...)
 }
 
 // dockerUp brings the app to what its files and vars say, and waits until it
 // answers.
-func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, emit func(any) error, step string) error {
+func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, emit func(any) error, step string, change ...string) error {
 	if err := timed(emit, step, func(line func(string)) error {
-		return said(ctx, line, compose(ctx, s.DockerRef, vars, "up", "--detach", "--no-build", "--pull", "missing"))
+		args := []string{"up", "--detach", "--no-build", "--pull", "missing"}
+		if len(change) > 0 {
+			args = append(append(args, "--no-deps"), change...)
+		}
+		return said(ctx, line, compose(ctx, s.DockerRef, vars, args...))
 	}); err != nil {
 		return err
 	}
@@ -349,16 +384,27 @@ func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.Env
 func (a *Agent) recoverDocker(ctx context.Context) {
 	marks, _ := filepath.Glob(filepath.Join(a.StateDir, "docker", "*", "deploying"))
 	for _, m := range marks {
+		project := filepath.Base(filepath.Dir(m))
+		unlock, err := a.lock("docker/" + project)
+		if err != nil {
+			continue
+		}
 		var d dockerMark
-		if json.Unmarshal([]byte(readFile(m)), &d) == nil && d.Spec.Validate() == nil {
+		if json.Unmarshal([]byte(readFile(m)), &d) == nil && d.Spec.Project == project && d.Spec.Validate() == nil {
 			a.Log.Warn("a deploy was cut off", "docker", d.Spec.Project)
 			if v := value(d.Old, d.Spec.VersionVar); v != "" || d.Spec.VersionVar == "" {
-				if err := a.dockerGoBack(ctx, d.Spec, d.Old, nil, func(any) error { return nil }); err != nil {
+				err = a.dockerGoBack(ctx, d.Spec, d.Old, nil, func(any) error { return nil })
+				if err != nil {
 					a.Log.Error("recover", "docker", d.Spec.Project, "err", err)
 				}
 			}
 		}
-		os.Remove(m)
+		// Docker can start later than the agent. A failed recovery needs
+		// the same marker when the agent next starts.
+		if err == nil {
+			os.Remove(m)
+		}
+		unlock()
 	}
 }
 

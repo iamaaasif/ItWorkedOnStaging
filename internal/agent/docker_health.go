@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,10 +17,11 @@ import (
 )
 
 type expectedService struct {
-	image  string
-	count  int
-	job    bool
-	health bool
+	image     string
+	count     int
+	job       bool
+	health    bool
+	versioned bool
 }
 
 // Use the resolved model. Unlike the file used for discovery, it leaves out
@@ -94,15 +96,67 @@ func deploymentServices(ctx context.Context, s wire.DockerSpec, vars []wire.EnvV
 			return nil, err
 		}
 		want := value(vars, s.VersionVar)
+		found := false
 		for name, svc := range plan {
 			got, _ := matchImage(f.Services[name].Image, svc.image)
-			if !svc.job && want != "" && got[s.VersionVar] == want {
-				return plan, nil
+			if want != "" && got[s.VersionVar] == want {
+				svc.versioned = true
+				plan[name] = svc
+				found = found || !svc.job
 			}
 		}
-		return nil, fmt.Errorf("no active service image resolves %s to the requested version", s.VersionVar)
+		if !found {
+			return nil, fmt.Errorf("no active service image resolves %s to the requested version", s.VersionVar)
+		}
 	}
 	return plan, nil
+}
+
+// Pull only images belonging to the requested version. Compose run and up
+// can both recreate an unchanged database when its local tag has moved.
+// Leave healthy dependencies alone. On first install, or when dependencies
+// need starting, Compose still has to bring them up in the declared order.
+func releaseTargets(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, was []inspected) (pull, change []string, err error) {
+	if s.VersionVar == "" {
+		return nil, nil, nil
+	}
+	plan, err := deploymentServices(ctx, s, vars)
+	if err != nil {
+		return nil, nil, err
+	}
+	fixed := make(map[string]expectedService)
+	needsInit := false
+	for name, svc := range plan {
+		if svc.job && svc.count > 0 {
+			needsInit = true
+		}
+		if svc.versioned && name != s.Migrate {
+			pull = append(pull, name)
+		} else if !svc.job {
+			fixed[name] = svc
+		}
+	}
+	slices.Sort(pull)
+	if len(fixed) > 0 && !needsInit {
+		if _, _, err := checkContainers(fixed, was); err == nil {
+			return pull, pull, nil
+		}
+	}
+	// A missing dependency or an init job requires Compose's normal
+	// ordering. Stop first if that could also replace a running service
+	// whose tag now points to a different local image.
+	for _, c := range was {
+		name := c.Config.Labels[serviceKey]
+		svc, ok := fixed[name]
+		if !ok || c.State.Status != "running" || svc.image == "" || svc.image != c.Config.Image {
+			continue
+		}
+		id, err := run(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", svc.image)
+		if err != nil || strings.TrimSpace(id) != c.Image {
+			return nil, nil, fmt.Errorf("cannot safely start dependencies: check the local image for running service %s", name)
+		}
+	}
+	return pull, nil, nil
 }
 
 type dockerInstance struct {

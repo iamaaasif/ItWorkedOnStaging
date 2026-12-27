@@ -373,10 +373,13 @@ func inspect(ctx context.Context, l []container) ([]inspected, error) {
 
 // Compose keeps disabled profiles in the uninterpolated model. Use observed
 // variables to resolve which services are enabled before comparing versions.
-func activeRelease(ctx context.Context, s wire.DockerSpec, f *composeFile, in []inspected) (map[string]string, string, error) {
+func activeRelease(ctx context.Context, s wire.DockerSpec, f *composeFile, in []inspected) (map[string]string, string, []string, error) {
+	var missing []string
 	if len(in) > 0 {
 		hints := map[string]string{}
+		count := map[string]int{}
 		for _, c := range in {
+			count[c.Config.Labels[serviceKey]]++
 			got, _ := matchImage(f.Services[c.Config.Labels[serviceKey]].Image, c.Config.Image)
 			for key, v := range got {
 				hints[key] = v
@@ -384,8 +387,17 @@ func activeRelease(ctx context.Context, s wire.DockerSpec, f *composeFile, in []
 		}
 		plan, err := resolveServices(ctx, s, merge(s.Vars, hints))
 		if err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
+		// An empty list means every active replica is accounted for.
+		// A nil list means the service plan has not been checked.
+		missing = []string{}
+		for name, svc := range plan {
+			if !svc.job && count[name] < svc.count {
+				missing = append(missing, name)
+			}
+		}
+		slices.Sort(missing)
 		active := &composeFile{Services: maps.Clone(f.Services)}
 		for name := range active.Services {
 			if svc, ok := plan[name]; !ok || svc.job {
@@ -395,7 +407,7 @@ func activeRelease(ctx context.Context, s wire.DockerSpec, f *composeFile, in []
 		f = active
 	}
 	vars, tag := running(f, in)
-	return vars, tag, nil
+	return vars, tag, missing, nil
 }
 
 // running works out the version and the other variables that the containers
@@ -497,12 +509,12 @@ func (a *Agent) dockerInfo(ctx context.Context, r wire.DockerRef) (*wire.DockerI
 	if err != nil {
 		return nil, err
 	}
-	vars, tag, err := activeRelease(ctx, out.Suggest, f, in)
+	vars, tag, missing, err := activeRelease(ctx, out.Suggest, f, in)
 	if err != nil {
 		out.Problem = err.Error()
 		return out, nil
 	}
-	out.Version, out.Suggest.VersionVar = vars[tag], tag
+	out.Version, out.Suggest.VersionVar, out.MissingServices = vars[tag], tag, missing
 	if v, ok := vars[tag]; ok && v == "" {
 		out.VersionConflict = true
 	}

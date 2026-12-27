@@ -192,6 +192,89 @@ esac
 	}
 }
 
+func TestReleaseTargetsProtectPartialStack(t *testing.T) {
+	dir := t.TempDir()
+	s := wire.DockerSpec{DockerRef: wire.DockerRef{Project: "shop", Dir: dir, Files: []string{filepath.Join(dir, "compose.yml")}}, VersionVar: "TAG"}
+	script := `#!/bin/sh
+case " $* " in
+*" --no-interpolate "*) echo '{"services":{"api":{"image":"local/api:${TAG}"}}}' ;;
+*" config "*) echo '{"services":{"api":{"image":"local/api:new"},"db":{"image":"local/db:16"},"cache":{"image":"local/cache:1"}}}' ;;
+*" image inspect "*) echo 'sha256:current' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	db := releaseContainer("db", "16")
+	vars := []wire.EnvVar{{Key: "TAG", Value: "new"}}
+	db.Image = "sha256:current"
+	if _, _, err := releaseTargets(context.Background(), s, vars, []inspected{db}); err != nil {
+		t.Fatal(err)
+	}
+	db.Image = "sha256:old"
+	if _, _, err := releaseTargets(context.Background(), s, vars, []inspected{db}); err == nil || !strings.Contains(err.Error(), "db") {
+		t.Fatalf("missing cache would allow Compose to replace the database: %v", err)
+	}
+}
+
+func TestRecoveryKeepsRunningDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s := wire.DockerSpec{DockerRef: wire.DockerRef{Project: "shop", Dir: dir, Files: []string{filepath.Join(dir, "compose.yml")}}, VersionVar: "TAG", HealthSecs: 10}
+	// After an agent restart there is no in-memory copy of the old containers.
+	// A full up would replace the database because its local tag has moved.
+	script := `#!/bin/sh
+case " $* " in
+*" --no-interpolate "*) echo '{"services":{"api":{"image":"local/api:${TAG}"},"db":{"image":"local/db:16"}}}' ;;
+*" config "*) echo '{"services":{"api":{"image":"local/api:old"},"db":{"image":"local/db:16"}}}' ;;
+*" up "*) case " $* " in
+  *" db "*) echo "would replace the database"; exit 1 ;;
+  *" --no-deps api "*) exit 0 ;;
+  *) echo "would update dependencies"; exit 1 ;;
+esac ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	prior := dockerClient
+	t.Cleanup(func() { dockerClient = prior })
+	dockerClient = &http.Client{Transport: releaseEngine{releaseContainer("api", "old"), releaseContainer("db", "16")}}
+	vars := []wire.EnvVar{{Key: "TAG", Value: "old"}}
+	a := New("test")
+	a.StateDir = t.TempDir()
+	if err := os.WriteFile(s.Files[0], nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(a.dockerState(s.Project), 0700); err != nil {
+		t.Fatal(err)
+	}
+	mark := filepath.Join(a.dockerState(s.Project), "deploying")
+	data, _ := json.Marshal(dockerMark{s, vars})
+	if err := os.WriteFile(mark, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Docker may still be coming up when the agent first starts.
+	ready := dockerClient
+	dockerClient = &http.Client{Transport: unavailableEngine{}}
+	a.recoverDocker(context.Background())
+	if !exists(mark) {
+		t.Fatal("lost recovery information before Docker became available")
+	}
+	dockerClient = ready
+	a.recoverDocker(context.Background())
+	if exists(mark) {
+		t.Fatal("recovery did not finish")
+	}
+}
+
+type unavailableEngine struct{}
+
+func (unavailableEngine) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, os.ErrNotExist
+}
+
 func TestDockerActiveRelease(t *testing.T) {
 	dir := t.TempDir()
 	s := wire.DockerSpec{DockerRef: wire.DockerRef{Project: "shop", Dir: dir, Files: []string{filepath.Join(dir, "compose.yml")}}, VersionVar: "TAG", Vars: []wire.EnvVar{{Key: "REGISTRY", Value: "new"}}, HealthSecs: 8, Script: "deploy.sh", Back: "back.sh"}
@@ -214,6 +297,14 @@ esac
 	api, worker, admin := releaseContainer("api", "1.0"), releaseContainer("worker", "1.0"), releaseContainer("admin", "0.9")
 	admin.State.Status = "exited"
 	dockerClient = &http.Client{Transport: releaseEngine{api, worker, admin}}
+	f, err := readCompose(context.Background(), s.DockerRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, missing, err := activeRelease(context.Background(), s, f, []inspected{api})
+	if err != nil || len(missing) != 1 || missing[0] != "worker" {
+		t.Fatalf("a missing worker should be reported, an inactive admin should not: %v %v", missing, err)
+	}
 	got, _, err := nowRunning(context.Background(), s)
 	if err != nil || value(got, "TAG") != "1.0" {
 		t.Errorf("inactive admin changed the live version: %v %v", got, err)

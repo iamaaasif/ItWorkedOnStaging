@@ -70,7 +70,17 @@ func TestDocker(t *testing.T) {
 	spec["health"] = "http://127.0.0.1:4000/health"
 	id := e.ok("PUT", shop, set)["id"]
 	e.refused("POST", shop+"/deploy", map[string]string{"version": "a b"}, "version")
+	sh("docker rm -f shop-worker-1")
+	missing := func() []string {
+		return strs(e.ok("GET", shop, nil)["info"].(map[string]any)["missingServices"])
+	}
+	if got := missing(); len(got) != 1 || got[0] != "worker" {
+		t.Fatalf("missing services before repair: %v", got)
+	}
 	e.mustJob(e.ok("POST", shop+"/deploy", map[string]string{"version": "1.1"}))
+	if got := missing(); len(got) != 0 {
+		t.Fatalf("missing services after repair: %v", got)
+	}
 	if st, log := e.job(e.ok("POST", shop+"/deploy", map[string]string{"version": "2.0-broken"})); st != "failed" || !strings.Contains(log, "answers 503") {
 		t.Fatalf("%s: %s", st, log)
 	}
@@ -128,10 +138,18 @@ func TestDocker(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	}
-	e.confirm("docker.remove", sid+":second")
+	// A panel-created app is removed by a background job. Wait for the
+	// containers and settings to be removed before checking both apps.
+	e.mustJob(e.confirm("docker.remove", sid+":second")["job"])
+	if ids := sh("docker ps -aq --filter label=com.docker.compose.project=second"); ids != "" {
+		t.Fatalf("second still has containers: %s", ids)
+	}
 	e.confirm("docker.remove", sid+":shop") // only its settings
-	if !strings.Contains(live(), `"version":"1.1"`) || len(e.list("/api/docker")) != 0 {
+	if !strings.Contains(live(), `"version":"1.1"`) {
 		t.Fatal(live())
+	}
+	if n := len(e.list("/api/docker")); n != 0 {
+		t.Fatalf("%d Docker apps still have settings", n)
 	}
 }
 

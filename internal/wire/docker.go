@@ -143,7 +143,8 @@ type DockerInfo struct {
 	DockerApp
 	Version         string          `json:"version"` // that runs now
 	VersionConflict bool            `json:"versionConflict,omitempty"`
-	Services        []DockerService `json:"services"` // from the compose file
+	MissingServices []string        `json:"missingServices"` // nil when the active service counts are unknown
+	Services        []DockerService `json:"services"`        // from the compose file
 	Suggest         DockerSpec      `json:"suggest"`
 	Scripts         []string        `json:"scripts"`
 	History         []DockerRelease `json:"history"`   // newest first
