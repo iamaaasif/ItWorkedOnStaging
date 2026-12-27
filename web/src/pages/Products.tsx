@@ -23,7 +23,7 @@ function Form({ start, save, label }: { start: { name: string; about: string }; 
   const act = useAction()
   return (
     <form className="col" onSubmit={(e) => { e.preventDefault(); act.run(() => save(f)) }}>
-      <Field label="Name"><input className="inp" value={f.name} onChange={(e) => set({ ...f, name: e.target.value })} placeholder="Dakly" required maxLength={60} autoFocus /></Field>
+      <Field label="Name"><input className="inp" value={f.name} onChange={(e) => set({ ...f, name: e.target.value })} placeholder="My shop" required maxLength={60} autoFocus /></Field>
       <Field label="What it is" hint="Optional, one line."><input className="inp" value={f.about} onChange={(e) => set({ ...f, about: e.target.value })} maxLength={300} /></Field>
       <Err text={act.error} />
       <div><button className="btn pri" disabled={act.busy}>{label}</button></div>

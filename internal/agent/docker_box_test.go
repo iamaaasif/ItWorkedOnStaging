@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -201,7 +202,7 @@ func TestDockerDeploy(t *testing.T) {
 
 	// The agent is killed while containers are being replaced.
 	mark := filepath.Join(b.a.dockerState("shop"), "deploying")
-	b2, _ := json.Marshal(dockerMark{s, merge(s.Vars, map[string]string{"SHOP_TAG": "1.0"})})
+	b2, _ := json.Marshal(dockerMark{Spec: s, Old: merge(s.Vars, map[string]string{"SHOP_TAG": "1.0"}), New: merge(s.Vars, map[string]string{"SHOP_TAG": "2.0-broken"})})
 	b.sh("cd /opt/shop && SHOP_REGISTRY=127.0.0.1:5000/shop SHOP_TAG=2.0-broken docker compose up -d")
 	if err := os.WriteFile(mark, b2, 0o600); err != nil {
 		t.Fatal(err)
@@ -424,4 +425,74 @@ usermod -aG docker shopper`)
 	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, "worker")
 	b.shopIs("1.0")
 	b.sh("docker inspect -f '{{.State.Status}}' shop-worker-1 | grep -qx running")
+}
+
+// A service somebody stopped must not keep a failed deploy from going back.
+func TestDockerStoppedService(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	s := b.shopSpec()
+	b.sh("docker stop -t 1 shop-worker-1")
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "2.0-broken"}, "Version 1.0 runs again")
+	b.shopIs("1.0")
+	if got := b.sh("docker inspect -f '{{.State.Status}} {{.Config.Image}}' shop-worker-1"); got != "running 127.0.0.1:5000/shop/shop-api:1.0" {
+		t.Fatal("the worker: " + got)
+	}
+}
+
+// Many apps have a service that prepares something and exits, without another
+// one that waits for it.
+func TestDockerRunsOnce(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	b.sh(`cd /opt/shop && sed -i 's|^volumes:$|  setup:\n    image: ${SHOP_REGISTRY}/shop-api:${SHOP_TAG}\n    entrypoint: ["sh", "-c", "exit $${SETUP_CODE:-0}"]\n    env_file: .env\n  seed:\n    image: pgvector/pgvector:pg16\n    entrypoint: ["true"]\nvolumes:|' compose.yml`)
+	s := b.shopSpec()
+	db := b.sh("docker inspect -f '{{.Id}} {{.State.StartedAt}}' shop-postgres-1")
+	for _, v := range []string{"1.1", "1.2"} { // new to the app, and then there already
+		b.must(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: v}, nil)
+		b.shopIs(v)
+	}
+	if b.sh("docker inspect -f '{{.Id}} {{.State.StartedAt}}' shop-postgres-1") != db {
+		t.Fatal("the database was restarted")
+	}
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "2.0-broken"}, "Version 1.2 runs again")
+	b.shopIs("1.2")
+	b.sh("echo SETUP_CODE=3 >> /opt/shop/.env")
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, "setup is exited (exit code 3)")
+}
+
+// After a recovery that failed, the agent tries again when it next starts. By
+// then somebody may have put another version live.
+func TestDockerLateRecovery(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	s := b.shopSpec()
+	mark := filepath.Join(b.a.dockerState("shop"), "deploying")
+	tag := func(v string) []wire.EnvVar { return merge(s.Vars, map[string]string{"SHOP_TAG": v}) }
+	for _, tc := range []struct{ cut, runs, want string }{
+		{"2.0-broken", "1.1", "1.1"}, // another version by hand
+		{"1.2", "1.2", "1.2"},        // the same one, finished by hand
+		{"2.0-broken", "2.0-broken", "1.0"},
+		{"1.2", "1.0", "1.0"}, // cut off before a container changed
+	} {
+		b.sh("sed -i /SHOP_TAG/d /opt/shop/.env; echo SHOP_TAG=" + tc.cut + " >> /opt/shop/.env; cd /opt/shop && SHOP_REGISTRY=127.0.0.1:5000/shop SHOP_TAG=" + tc.runs + " docker compose up -d")
+		data, _ := json.Marshal(dockerMark{Spec: s, Old: tag("1.0"), New: tag(tc.cut)})
+		if err := errors.Join(os.MkdirAll(filepath.Dir(mark), 0o700), os.WriteFile(mark, data, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		b.a.recoverDocker(context.Background())
+		b.shopIs(tc.want)
+		b.sh("grep -qx SHOP_TAG=" + tc.want + " /opt/shop/.env")
+		if exists(mark) {
+			t.Fatalf("%+v: the mark is still there", tc)
+		}
+	}
+	// A deploy that works also ends an earlier one that was cut off.
+	if err := os.WriteFile(mark, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.must(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, nil)
+	if exists(mark) {
+		t.Fatal("the mark outlived a good deploy")
+	}
 }

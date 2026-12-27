@@ -22,6 +22,7 @@ type expectedService struct {
 	job       bool
 	health    bool
 	versioned bool
+	once      bool // may finish: Docker is told not to start it again after a clean exit
 }
 
 // Use the resolved model. Unlike the file used for discovery, it leaves out
@@ -29,9 +30,14 @@ type expectedService struct {
 func resolveServices(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar) (map[string]expectedService, error) {
 	var project struct {
 		Services map[string]struct {
-			Image       string
-			Scale       *int
-			Deploy      struct{ Replicas *int }
+			Image   string
+			Scale   *int
+			Restart string
+			Ports   []any
+			Deploy  struct {
+				Replicas      *int
+				RestartPolicy *struct{ Condition string } `json:"restart_policy"`
+			}
 			DependsOn   map[string]struct{ Condition string } `json:"depends_on"`
 			Healthcheck struct {
 				Disable bool
@@ -75,7 +81,13 @@ func resolveServices(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar)
 			count = 0
 		}
 		hc := svc.Healthcheck
-		plan[name] = expectedService{image: svc.Image, count: count, job: job, health: !hc.Disable && len(hc.Test) > 0 && hc.Test[0] != "NONE"}
+		health := !hc.Disable && len(hc.Test) > 0 && hc.Test[0] != "NONE"
+		policy, _, _ := strings.Cut(svc.Restart, ":")
+		if p := svc.Deploy.RestartPolicy; policy == "" && p != nil {
+			policy = first(p.Condition, "any")
+		}
+		once := !job && !health && len(svc.Ports) == 0 && slices.Contains([]string{"", "no", "none", "on-failure"}, policy)
+		plan[name] = expectedService{image: svc.Image, count: count, job: job, health: health, once: once}
 	}
 	if live == 0 {
 		return nil, errors.New("Compose has no active long-running service")
@@ -139,7 +151,13 @@ func releaseTargets(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, 
 	slices.Sort(pull)
 	if len(fixed) > 0 && !needsInit {
 		if _, _, err := checkContainers(fixed, was); err == nil {
-			return pull, pull, nil
+			change = slices.Clone(pull)
+			for _, c := range was { // as Compose does, run what has finished again
+				if name := c.Config.Labels[serviceKey]; fixed[name].once && c.State.Status == "exited" && !slices.Contains(change, name) {
+					change = append(change, name)
+				}
+			}
+			return pull, change, nil
 		}
 	}
 	// A missing dependency or an init job requires Compose's normal
@@ -184,7 +202,7 @@ func checkContainers(plan map[string]expectedService, in []inspected) (map[strin
 		}
 		builds[c.Config.Image] = c.Image
 		st := c.State
-		if want.job && st.Status == "exited" && st.ExitCode == 0 {
+		if (want.job || want.once && st.Health == nil) && st.Status == "exited" && st.ExitCode == 0 {
 			continue
 		}
 		if st.Status != "running" || want.job {
@@ -223,15 +241,24 @@ func checkEndpoint(ctx context.Context, client *http.Client, address string) err
 	return nil
 }
 
-func dockerHealthy(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, line func(string)) error {
-	return verifyContainers(ctx, s, vars, line, true)
+// was is what ran before the change, if that is known.
+func dockerHealthy(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, was []inspected, line func(string)) error {
+	return verifyContainers(ctx, s, vars, was, line, true)
 }
 
 // Existing deployments must already be stable. Only newly started ones get a warmup period.
-func verifyContainers(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, line func(string), warmup bool) error {
+func verifyContainers(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, was []inspected, line func(string), warmup bool) error {
 	plan, err := deploymentServices(ctx, s, vars)
 	if err != nil {
 		return err
+	}
+	for _, c := range was {
+		// A worker without a restart policy looks like a service that runs
+		// once. One that kept running before must not finish now.
+		if svc, ok := plan[c.Config.Labels[serviceKey]]; ok && c.State.Status == "running" {
+			svc.once = false
+			plan[c.Config.Labels[serviceKey]] = svc
+		}
 	}
 	hc := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer hc.CloseIdleConnections()
@@ -250,6 +277,9 @@ func verifyContainers(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar
 		var current map[string]dockerInstance
 		if err == nil {
 			current, bad, err = checkContainers(plan, in)
+		}
+		if err == nil && len(current) == 0 {
+			err = errors.New("no service keeps running")
 		}
 		if err == nil && s.Health != "" {
 			err = checkEndpoint(check, hc, s.Health)

@@ -110,7 +110,7 @@ esac
 				engine = append(engine, worker)
 			}
 			dockerClient = &http.Client{Transport: engine}
-			err := New("test").dockerScript(context.Background(), s, &wire.DockerRelease{Version: "new"}, []wire.EnvVar{{Key: "TAG", Value: "old"}}, emit)
+			err := New("test").dockerScript(context.Background(), s, &wire.DockerRelease{Version: "new"}, []wire.EnvVar{{Key: "TAG", Value: "old"}}, []inspected{releaseContainer("api", "old"), releaseContainer("worker", "old")}, emit)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("expected failure mentioning %q, got %v", tc.want, err)
 			}
@@ -157,6 +157,15 @@ func TestCheckContainers(t *testing.T) {
 			}
 		})
 	}
+	// Without a service that waits for it, a one-off may still finish.
+	once := map[string]expectedService{"api": plan["api"], "init": {count: 1, once: true}}
+	if got, _, err := checkContainers(once, []inspected{api, job}); err != nil || len(got) != 1 {
+		t.Fatalf("a one-off that finished: %v, %v", got, err)
+	}
+	job.State.ExitCode = 1
+	if _, _, err := checkContainers(once, []inspected{api, job}); err == nil {
+		t.Fatal("a one-off that failed was accepted")
+	}
 	plan["api"] = expectedService{count: 1, health: true}
 	if _, _, err := checkContainers(plan, healthy); err == nil {
 		t.Fatal("missing health result was accepted")
@@ -178,6 +187,9 @@ esac
 	plan, err := deploymentServices(context.Background(), s, []wire.EnvVar{{Key: "TAG", Value: "1.1"}})
 	if err != nil || len(plan) != 4 || plan["worker"].count != 2 || !plan["api"].health || !plan["setup"].job || !plan["migrate"].job || plan["migrate"].count != 0 {
 		t.Fatalf("wrong service plan: %+v %v", plan, err)
+	}
+	if plan["api"].once || plan["setup"].once || !plan["worker"].once {
+		t.Fatalf("only a service without a health check or restart policy may finish: %+v", plan)
 	}
 	s.Migrate = "setup"
 	required, err := deploymentServices(context.Background(), s, []wire.EnvVar{{Key: "TAG", Value: "1.1"}})
@@ -251,7 +263,7 @@ esac
 		t.Fatal(err)
 	}
 	mark := filepath.Join(a.dockerState(s.Project), "deploying")
-	data, _ := json.Marshal(dockerMark{s, vars})
+	data, _ := json.Marshal(dockerMark{Spec: s, Old: vars})
 	if err := os.WriteFile(mark, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +324,7 @@ esac
 	dockerClient = &http.Client{Transport: releaseEngine{api, worker}}
 	before := merge(s.Vars, map[string]string{"TAG": "1.0"})
 	rel := wire.DockerRelease{Vars: s.Vars}
-	if err := New("test").dockerScript(context.Background(), s, &rel, before, func(any) error { return nil }); err != nil || rel.Version != "1.0" || value(rel.Vars, "REGISTRY") != "local" {
+	if err := New("test").dockerScript(context.Background(), s, &rel, before, nil, func(any) error { return nil }); err != nil || rel.Version != "1.0" || value(rel.Vars, "REGISTRY") != "local" {
 		t.Errorf("same tag from the old registry must count as a rollback: %v %v", rel, err)
 	}
 }
