@@ -34,12 +34,25 @@ The agent looks around before it does anything. If it finds websites, a control 
 | New WordPress, PHP and static sites | Yes | Only where Nginx is the web server | No |
 | Docker apps that were there before: state, logs, env var names, compose file | | Yes | Yes |
 | Docker apps: restart, deploy, change, back up, restore, and new ones | Yes | Yes | No |
-| Domains, on ports 80 and 443 | Yes | Only where Nginx is the web server, next to the sites it has. Beside OpenLiteSpeed (CyberPanel) or Apache the panel leaves those ports alone | No |
+| Domains, on ports 80 and 443 | Yes | Where Nginx or [Caddy](#servers-with-caddy) is the web server, next to the sites it has. Beside OpenLiteSpeed (CyberPanel) or Apache the panel leaves those ports alone | No |
 | Mail server | Yes | Not where other mail software is set up | No |
 | Firewall | Yes | Only if it's off or already `ufw`; ports in use are pointed out first | Shown |
 | fail2ban | Yes | Yes; rules set up by hand stay | Shown |
 | Websites, SSL and mailboxes in CyberPanel, through its API | | Once connected | Once connected |
 | Deploying, editing or backing up the sites that were there before | | No, they are only listed | No |
+
+### Servers with Caddy
+
+If Caddy already serves the web, it stays in charge. The panel sends domains through it to Node.js apps, Docker apps, other local ports and redirects. WordPress, PHP and static sites need a server with Nginx.
+
+- **What changes in your files:** the Caddyfile gets one `import` line at the end. The panel's sites are files of their own in `/etc/caddy/iwos`. The line goes away with the last of them.
+- **If something is wrong:** a second Caddy process checks each change before the running one hears of it. If the check fails, the files go back to what they were and the sites don't notice. A name that the Caddyfile already serves is refused.
+- **Certificates:** for a record in Cloudflare the panel gets the certificate, as with Nginx. For a record you set yourself, Caddy gets it.
+- **What it needs:** Caddy running as the service `caddy`, with a Caddyfile. That is how Ubuntu's and Caddy's own packages set it up. Caddy in a container, or set up through its API or JSON, is left alone.
+- A deploy or a change to a domain reloads Caddy. Requests under way finish, on every site. Under heavy load Caddy itself can drop a few connections that open in that very moment (measured without the panel: about 1 to 3 per reload at 1,700 new connections a second).
+- As it is a reload of the whole Caddyfile, edits to the Caddyfile that you saved but didn't load yet go live with it.
+- If something replaces the whole Caddyfile, such as a setup script, the line is gone and so are the panel's domains. The server's page says so, and the next deploy or change to a domain puts it back.
+- fail2ban's rules for websites read Nginx's logs, so they don't cover sites behind Caddy.
 
 ### Servers with CyberPanel
 

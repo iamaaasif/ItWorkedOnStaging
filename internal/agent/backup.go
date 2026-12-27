@@ -283,7 +283,7 @@ func (a *Agent) restoreBackup(ctx context.Context, r wire.Restore, emit func(any
 // configPaths are the settings worth having when a server must be set up again.
 // They hold keys and passwords, which is fine: backups are encrypted.
 var configPaths = []string{
-	"/etc/nginx", "/etc/php", "/etc/mysql", "/etc/redis", "/etc/ssh", "/etc/ufw", "/etc/fail2ban", "/etc/letsencrypt",
+	"/etc/nginx", "/etc/caddy", "/etc/php", "/etc/mysql", "/etc/redis", "/etc/ssh", "/etc/ufw", "/etc/fail2ban", "/etc/letsencrypt",
 	"/etc/postfix", "/etc/dovecot", "/etc/rspamd", "/etc/apache2", "/etc/postgresql", "/etc/systemd/system", "/etc/apt",
 	"/etc/cron.d", "/etc/cron.daily", "/etc/crontab", "/var/spool/cron", "/etc/sysctl.conf", "/etc/sysctl.d", "/etc/logrotate.d", "/etc/netplan",
 	"/etc/fstab", "/etc/hosts", "/etc/hostname", "/etc/timezone", "/etc/passwd", "/etc/group", "/etc/sudoers", "/etc/sudoers.d", "/root/.ssh/authorized_keys",

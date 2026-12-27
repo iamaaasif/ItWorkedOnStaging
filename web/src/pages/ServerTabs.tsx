@@ -21,11 +21,11 @@ export function SetupTab({ s, watching }: { s: Server; watching: boolean }) {
     <>
       <Panel title="Software" side={<span className="mu sm">Apps and domains install what they need by themselves</span>}>
         {!stack.data ? <Loading error={stack.error} retry={stack.reload} /> : <>
-          {part('Nginx', 'Web server for domains', stack.data.nginx, { nginx: true })}
+          {stack.data.caddy ? part('Caddy', 'Web server for domains. It was here before the panel, which adds its own sites to it.', true, {}) : part('Nginx', 'Web server for domains', stack.data.nginx, { nginx: true })}
           {part('MariaDB', 'Databases on the server itself', stack.data.mariadb, { mariadb: true })}
           {part('Redis', 'Object cache for WordPress', stack.data.redis, { redis: true })}
-          <div className="line" style={{ alignItems: 'center' }}><span className="grow"><b>PHP</b><div className="mu sm">Versions run side by side</div></span>{have.map((v) => <span key={v} className="chip ok">{v}</span>)}
-            <select className="inp" style={{ width: 76 }} aria-label="PHP version" value={pick} onChange={(e) => setPick(e.target.value)}>{['8.5', '8.4', '8.3', '8.2', '8.1'].map((v) => <option key={v}>{v}</option>)}</select><button className="btn sm" disabled={watching || have.includes(pick)} onClick={() => install({ php: [pick] })}>Install</button></div>
+          <div className="line" style={{ alignItems: 'center' }}><span className="grow"><b>PHP</b><div className="mu sm">{stack.data.caddy ? 'Needs Nginx, so not on a server where Caddy serves the web' : 'Versions run side by side'}</div></span>{have.map((v) => <span key={v} className="chip ok">{v}</span>)}
+            <select className="inp" style={{ width: 76 }} aria-label="PHP version" value={pick} onChange={(e) => setPick(e.target.value)}>{['8.5', '8.4', '8.3', '8.2', '8.1'].map((v) => <option key={v}>{v}</option>)}</select><button className="btn sm" disabled={watching || stack.data.caddy || have.includes(pick)} onClick={() => install({ php: [pick] })}>Install</button></div>
         </>}
       </Panel>
       {sec.data ? <SecurityForm key={JSON.stringify(sec.data)} s={s} now={sec.data} watching={watching} /> : <Panel title="Firewall and system"><Loading error={sec.error} retry={sec.reload} /></Panel>}

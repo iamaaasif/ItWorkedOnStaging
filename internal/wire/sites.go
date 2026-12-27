@@ -44,6 +44,7 @@ const (
 // Stack is what is installed on a server.
 type Stack struct {
 	Nginx   bool     `json:"nginx"`
+	Caddy   bool     `json:"caddy"` // read only: it was here before the panel, which adds its sites to it
 	PHP     []string `json:"php"`
 	MariaDB bool     `json:"mariadb"`
 	Redis   bool     `json:"redis"`

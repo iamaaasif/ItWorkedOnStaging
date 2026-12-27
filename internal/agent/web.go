@@ -78,6 +78,13 @@ func (a *Agent) installStack(ctx context.Context, want wire.Stack, emit func(any
 	}
 	defer unlock()
 	have := stack()
+	if want.Nginx || len(want.PHP) > 0 {
+		if c, err := findCaddy(ctx); err != nil {
+			return nil, err
+		} else if c != nil {
+			return nil, errCaddyPHP
+		}
+	}
 	if w := otherWeb(listeners(ctx)); w != "" && (want.Nginx || len(want.PHP) > 0) && !have.Nginx {
 		return nil, errors.New(w + " already serves the web on this server, and Nginx would fight it for the same ports")
 	}
@@ -159,6 +166,9 @@ func installPHP(ctx context.Context, v string, line func(string)) error {
 
 // prepareWeb is the part of provisioning that only web server apps need.
 func (a *Agent) prepareWeb(ctx context.Context, s wire.AppSpec, uid, gid int) error {
+	if c, _ := findCaddy(ctx); c != nil {
+		return errCaddyPHP
+	}
 	if !exists("/usr/sbin/nginx") {
 		return errors.New("Nginx isn't installed here yet; add it on the server's page")
 	}
@@ -780,10 +790,16 @@ func (a *Agent) renderSite(s wire.Site) ([]byte, error) {
 // changeFiles applies a set of file changes and puts every one back if check
 // fails, so a bad site can never take the others down. A nil value removes.
 func changeFiles(files map[string]fileChange, check func() error) error {
+	return changeFilesAs(files, 0, check)
+}
+
+// changeFilesAs gives new files to a group. A file that is there keeps its owner.
+func changeFilesAs(files map[string]fileChange, group int, check func() error) error {
 	type old struct {
-		data []byte
-		mode os.FileMode
-		gone bool
+		data     []byte
+		mode     os.FileMode
+		uid, gid int
+		gone     bool
 	}
 	before := map[string]old{}
 	undo := func() {
@@ -791,19 +807,20 @@ func changeFiles(files map[string]fileChange, check func() error) error {
 			if o.gone {
 				os.Remove(p)
 			} else {
-				_ = writeAtomic(p, o.data, o.mode, 0, 0)
+				_ = writeAtomic(p, o.data, o.mode, o.uid, o.gid)
 			}
 		}
 	}
 	for p, c := range files {
-		o := old{gone: true}
+		o := old{gone: true, gid: group}
 		if in, err := os.Stat(p); err == nil {
 			b, err := os.ReadFile(p)
 			if err != nil {
 				undo()
 				return err
 			}
-			o = old{b, in.Mode().Perm(), false}
+			uid, gid, _, _ := ownerOf(p)
+			o = old{b, in.Mode().Perm(), uid, gid, false}
 		}
 		before[p] = o
 		var err error
@@ -812,7 +829,7 @@ func changeFiles(files map[string]fileChange, check func() error) error {
 				err = nil
 			}
 		} else {
-			err = writeAtomic(p, c.data, c.mode, 0, 0)
+			err = writeAtomic(p, c.data, c.mode, o.uid, o.gid)
 		}
 		if err != nil {
 			undo()
@@ -869,6 +886,13 @@ func nginxWorkers() (pids []string) {
 func (a *Agent) applySite(ctx context.Context, s wire.Site) error {
 	if err := s.Validate(); err != nil {
 		return err
+	}
+	if c, err := findCaddy(ctx); err != nil {
+		return err
+	} else if c != nil {
+		a.nginxMu.Lock()
+		defer a.nginxMu.Unlock()
+		return c.applySite(ctx, a, s)
 	}
 	if !exists(nginxConf) {
 		return errors.New("Nginx isn't installed here yet; add it on the server's page")
@@ -961,11 +985,18 @@ func (a *Agent) removeSite(ctx context.Context, host string) error {
 	if !wire.ValidHost(host) {
 		return errors.New("that isn't a valid domain name")
 	}
+	a.nginxMu.Lock()
+	defer a.nginxMu.Unlock()
+	if exists(caddySite(host)) {
+		files := map[string]fileChange{caddySite(host): {}}
+		for _, f := range caddyCerts(host) {
+			files[f] = fileChange{}
+		}
+		return changeCaddy(ctx, files)
+	}
 	if !exists(nginxConf) {
 		return nil
 	}
-	a.nginxMu.Lock()
-	defer a.nginxMu.Unlock()
 	name, files := siteFile(host), map[string]fileChange{}
 	files[nginxConf+"/iwos-site-"+name+".conf"] = fileChange{}
 	for _, ext := range []string{".crt", ".key", ".htpasswd"} {
@@ -981,6 +1012,18 @@ var siteApp = regexp.MustCompile(`(?m)^# app: ([a-z0-9-]+)$`)
 func (a *Agent) dropSites(ctx context.Context, app string) {
 	a.nginxMu.Lock()
 	defer a.nginxMu.Unlock()
+	if exists(caddyApp(app)) {
+		files := map[string]fileChange{caddyApp(app): {}}
+		list, _ := filepath.Glob(caddyDir + "/site-*.caddy")
+		for _, f := range list {
+			if m := siteApp.FindStringSubmatch(readFile(f)); m != nil && m[1] == app {
+				files[f] = fileChange{}
+			}
+		}
+		if err := changeCaddy(ctx, files); err != nil {
+			a.Log.Error("remove sites", "app", app, "err", err)
+		}
+	}
 	list, _ := filepath.Glob(nginxConf + "/iwos-site-*.conf")
 	for _, f := range list {
 		if m := siteApp.FindStringSubmatch(readFile(f)); m != nil && m[1] == app {
