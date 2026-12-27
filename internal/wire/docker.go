@@ -141,16 +141,18 @@ type DockerList struct {
 // DockerInfo is one app, with what its compose file says about it.
 type DockerInfo struct {
 	DockerApp
-	Version   string          `json:"version"`  // that runs now
-	Services  []DockerService `json:"services"` // from the compose file
-	Suggest   DockerSpec      `json:"suggest"`
-	Scripts   []string        `json:"scripts"`
-	History   []DockerRelease `json:"history"`   // newest first
-	Databases []string        `json:"databases"` // services a backup dumps
-	Volumes   []string        `json:"volumes"`
-	Outside   []string        `json:"outside"` // folders its containers use that no backup holds
-	EnvSaves  []int64         `json:"envSaves"`
-	Problem   string          `json:"problem"` // why the compose file couldn't be read
+	Version         string          `json:"version"` // that runs now
+	VersionConflict bool            `json:"versionConflict,omitempty"`
+	MissingServices []string        `json:"missingServices"` // nil when the active service counts are unknown
+	Services        []DockerService `json:"services"`        // from the compose file
+	Suggest         DockerSpec      `json:"suggest"`
+	Scripts         []string        `json:"scripts"`
+	History         []DockerRelease `json:"history"`   // newest first
+	Databases       []string        `json:"databases"` // services a backup dumps
+	Volumes         []string        `json:"volumes"`
+	Outside         []string        `json:"outside"` // folders its containers use that no backup holds
+	EnvSaves        []int64         `json:"envSaves"`
+	Problem         string          `json:"problem"` // why the compose file couldn't be read
 }
 
 type DockerService struct {

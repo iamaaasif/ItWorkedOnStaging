@@ -518,7 +518,7 @@ func (a *Agent) dockerRestore(ctx context.Context, r wire.DockerRestore, emit fu
 		})
 	}()
 	if err == nil {
-		err = a.dockerUp(ctx, s, vars, emit, "Start")
+		err = a.dockerUp(ctx, s, vars, nil, emit, "Start")
 	}
 	if err == nil {
 		for _, w := range swaps {
@@ -542,7 +542,7 @@ func (a *Agent) dockerRestore(ctx context.Context, r wire.DockerRestore, emit fu
 	for f, text := range keep {
 		undo = errors.Join(undo, replaceFile(f, text))
 	}
-	if undo = errors.Join(undo, a.dockerUp(ctx, s, first2(old, vars), emit, "Go back")); undo != nil {
+	if undo = errors.Join(undo, a.dockerUp(ctx, s, first2(old, vars), nil, emit, "Go back")); undo != nil {
 		return fmt.Errorf("%w. Going back didn't work either: %w", err, undo)
 	}
 	return fmt.Errorf("%w. The app runs as it did before. Databases that were loaded already stay loaded; the backup made just before this has them as they were", err)

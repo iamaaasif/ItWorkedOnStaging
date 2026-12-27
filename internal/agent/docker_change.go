@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,6 +74,12 @@ func value(vars []wire.EnvVar, key string) string {
 	return ""
 }
 
+// Compare the registry and other image variables as well as the tag.
+// A migration between registries can reuse the same commit.
+func sameVars(a, b []wire.EnvVar) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(v wire.EnvVar) bool { return !slices.Contains(b, v) })
+}
+
 // nowRunning says which variables bring up what runs at the moment.
 func nowRunning(ctx context.Context, s wire.DockerSpec) (vars []wire.EnvVar, in []inspected, err error) {
 	l, err := containers(ctx, s.Project)
@@ -89,7 +93,10 @@ func nowRunning(ctx context.Context, s wire.DockerSpec) (vars []wire.EnvVar, in 
 	if err != nil {
 		return nil, nil, err
 	}
-	got, _ := running(f, in)
+	got, _, _, err := activeRelease(ctx, s, f, in)
+	if err != nil {
+		return nil, nil, err
+	}
 	for k := range got { // only what the settings are about; .env decides the rest
 		if k != s.VersionVar && value(s.Vars, k) == "" {
 			delete(got, k)
@@ -151,62 +158,105 @@ func (a *Agent) dockerDeploy(ctx context.Context, d wire.DockerDeploy, emit func
 		return nil, errors.New("a version has letters, digits, dots and dashes, such as 1.4.2")
 	}
 	oldVersion := value(old, s.VersionVar)
-	if h := a.dockerHistory(s.Project); oldVersion != "" && (len(h) == 0 || h[len(h)-1].Version != oldVersion) {
-		vars := slices.DeleteFunc(slices.Clone(old), func(v wire.EnvVar) bool { return v.Key == s.VersionVar })
-		if err := a.addDockerHistory(s.Project, wire.DockerRelease{Version: oldVersion, Vars: vars, At: rel.At - 1, Seen: true}); err != nil {
+	h := a.dockerHistory(s.Project)
+	prior := slices.DeleteFunc(slices.Clone(old), func(v wire.EnvVar) bool { return v.Key == s.VersionVar })
+	if oldVersion != "" && (len(h) == 0 || h[len(h)-1].Version != oldVersion || !sameVars(h[len(h)-1].Vars, prior)) {
+		// A failed first attempt can leave broken containers. They must not
+		// get into the list of versions to go back to. If this deploy fails,
+		// they still come back: a service may only have been stopped.
+		if err := verifyContainers(ctx, s, old, nil, func(string) {}, false); err != nil {
+			a.Log.Info("not kept as a version to go back to", "docker", s.Project, "version", oldVersion, "err", err)
+		} else if err := a.addDockerHistory(s.Project, wire.DockerRelease{Version: oldVersion, Vars: prior, At: rel.At - 1, Seen: true}); err != nil {
 			return nil, err
 		}
 	}
 	if s.Script != "" {
-		err = a.dockerScript(ctx, s, &rel, oldVersion, emit)
+		err = a.dockerScript(ctx, s, &rel, old, was, emit)
 	} else {
 		err = a.dockerSwitch(ctx, s, rel, d.Back != 0, old, was, emit)
 	}
 	if err != nil {
 		return nil, err
 	}
+	// A cut-off deploy that couldn't be undone is over once another one works.
+	os.Remove(filepath.Join(a.dockerState(s.Project), "deploying"))
 	return &rel, a.addDockerHistory(s.Project, rel)
 }
 
-// dockerScript lets the app's own script do the work, as the person it belongs
-// to, so the files it keeps stay theirs.
-func (a *Agent) dockerScript(ctx context.Context, s wire.DockerSpec, rel *wire.DockerRelease, before string, emit func(any) error) error {
+// An unsuccessful script may have rolled back already. Only try the back
+// script when a successful deployment fails the independent checks.
+func (a *Agent) dockerScript(ctx context.Context, s wire.DockerSpec, rel *wire.DockerRelease, old []wire.EnvVar, was []inspected, emit func(any) error) error {
+	before := value(old, s.VersionVar)
+	back := rel.Version == ""
 	script, args := s.Script, []string{rel.Version}
-	if rel.Version == "" {
+	if back {
 		script, args = s.Back, nil
 	}
+	if err := runDockerScript(ctx, s, script, args, rel.Vars, emit); err != nil {
+		return err
+	}
+	if back {
+		now, _, err := nowRunning(ctx, s)
+		if err != nil {
+			return err
+		}
+		v := value(now, s.VersionVar)
+		if v == "" || sameVars(now, old) {
+			return errors.New("the rollback script did not switch to a single different version")
+		}
+		rel.Version, rel.Vars = v, slices.DeleteFunc(now, func(e wire.EnvVar) bool { return e.Key == s.VersionVar })
+	}
+	err := verifyScript(ctx, s, *rel, was, emit)
+	if err == nil || back || s.Back == "" || before == "" {
+		return err
+	}
+
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(s.HealthSecs)*time.Second+5*time.Minute)
+	defer cancel()
+	now, _, readErr := nowRunning(recovery, s)
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	if sameVars(now, old) {
+		return err
+	}
+	prior := slices.DeleteFunc(slices.Clone(old), func(v wire.EnvVar) bool { return v.Key == s.VersionVar })
+	if e := runDockerScript(recovery, s, s.Back, nil, prior, emit); e != nil {
+		return fmt.Errorf("%w. Rollback failed: %w", err, e)
+	}
+	if e := verifyScript(recovery, s, wire.DockerRelease{Version: before, Vars: prior}, was, emit); e != nil {
+		return fmt.Errorf("%w. Rollback verification failed: %w", err, e)
+	}
+	return fmt.Errorf("%w. Version %s runs again", err, before)
+}
+
+func verifyScript(ctx context.Context, s wire.DockerSpec, rel wire.DockerRelease, was []inspected, emit func(any) error) error {
+	return timed(emit, "Check the release", func(line func(string)) error {
+		vars := merge(rel.Vars, map[string]string{s.VersionVar: rel.Version})
+		if err := dockerHealthy(ctx, s, vars, was, line); err != nil {
+			return err
+		}
+		line("Version " + rel.Version + " runs")
+		return nil
+	})
+}
+
+func runDockerScript(ctx context.Context, s wire.DockerSpec, script string, args []string, vars []wire.EnvVar, emit func(any) error) error {
 	file := filepath.Join(s.Dir, script)
 	if real, err := filepath.EvalSymlinks(file); err != nil {
 		return fmt.Errorf("%s isn't in the app's folder", script)
 	} else if dir, err := filepath.EvalSymlinks(s.Dir); err != nil || !inside(dir, real) {
 		return fmt.Errorf("%s leads out of the app's folder", script)
 	}
-	if err := timed(emit, "Run "+script, func(line func(string)) error {
+	return timed(emit, "Run "+script, func(line func(string)) error {
 		_, _, name, home := ownerOf(file)
 		cmd := exec.CommandContext(ctx, "runuser", append([]string{"-u", name, "--", "bash", file}, args...)...)
 		cmd.Dir = s.Dir
 		cmd.Env = append(os.Environ(), "HOME="+home, "USER="+name, "LOGNAME="+name)
-		for _, v := range rel.Vars {
+		for _, v := range vars {
 			cmd.Env = append(cmd.Env, v.Key+"="+v.Value)
 		}
 		return said(ctx, line, cmd)
-	}); err != nil {
-		return err
-	}
-	return timed(emit, "Check the version", func(line func(string)) error {
-		now, _, err := nowRunning(ctx, s)
-		if err != nil {
-			return err
-		}
-		v := value(now, s.VersionVar)
-		if rel.Version == "" && v != "" && v != before {
-			rel.Version, rel.Vars = v, slices.DeleteFunc(now, func(e wire.EnvVar) bool { return e.Key == s.VersionVar })
-		}
-		if v != rel.Version || v == "" {
-			return fmt.Errorf("the script ended well, but version %s runs instead of %s", first(v, "unknown"), first(rel.Version, "the one before"))
-		}
-		line("Version " + rel.Version + " runs. Before it was " + first(before, "nothing"))
-		return nil
 	})
 }
 
@@ -215,6 +265,7 @@ func (a *Agent) dockerScript(ctx context.Context, s wire.DockerSpec, rel *wire.D
 type dockerMark struct {
 	Spec wire.DockerSpec `json:"spec"`
 	Old  []wire.EnvVar   `json:"old"`
+	New  []wire.EnvVar   `json:"new"`
 }
 
 func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.DockerRelease, back bool, old []wire.EnvVar, was []inspected, emit func(any) error) error {
@@ -222,8 +273,13 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 	if s.VersionVar != "" {
 		vars = merge(vars, map[string]string{s.VersionVar: rel.Version})
 	}
+	pull, change, err := releaseTargets(ctx, s, vars, was)
+	if err != nil {
+		return err
+	}
 	if err := timed(emit, "Pull images", func(line func(string)) error {
-		if err := said(ctx, line, compose(ctx, s.DockerRef, vars, "pull", "--quiet", "--ignore-buildable")); err != nil {
+		args := append([]string{"pull", "--quiet", "--ignore-buildable"}, pull...)
+		if err := said(ctx, line, compose(ctx, s.DockerRef, vars, args...)); err != nil {
 			return err
 		}
 		if s.Migrate != "" && !back { // it is usually behind a profile, so named on its own
@@ -235,25 +291,29 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 	}
 	if s.Migrate != "" && !back {
 		if err := timed(emit, "Migrate", func(line func(string)) error {
-			return said(ctx, line, compose(ctx, s.DockerRef, vars, "run", "--rm", "-T", s.Migrate))
+			args := []string{"run", "--rm", "-T"}
+			if len(change) > 0 {
+				args = append(args, "--no-deps")
+			}
+			return said(ctx, line, compose(ctx, s.DockerRef, vars, append(args, s.Migrate)...))
 		}); err != nil {
 			return fmt.Errorf("%w. Nothing was restarted", err)
 		}
 	}
 	mark := filepath.Join(a.dockerState(s.Project), "deploying")
-	b, _ := json.Marshal(dockerMark{s, old})
+	b, _ := json.Marshal(dockerMark{Spec: s, Old: old, New: vars})
 	if err := writeAtomic(mark, b, 0o600, 0, 0); err != nil {
 		return err
 	}
 	defer os.Remove(mark)
-	err := setVersion(s, rel.Version)
+	err = setVersion(s, rel.Version)
 	if err == nil {
-		err = a.dockerUp(ctx, s, vars, emit, "Restart")
+		err = a.dockerUp(ctx, s, vars, was, emit, "Restart", change...)
 	}
 	if err == nil {
 		return nil
 	}
-	if len(was) == 0 {
+	if len(was) == 0 || (s.VersionVar != "" && value(old, s.VersionVar) == "") {
 		return err
 	}
 	// Whatever went wrong, also a cancelled job, what ran before comes back.
@@ -269,7 +329,30 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 }
 
 func (a *Agent) dockerGoBack(ctx context.Context, s wire.DockerSpec, old []wire.EnvVar, was []inspected, emit func(any) error) error {
+	if s.VersionVar != "" && value(old, s.VersionVar) == "" {
+		return errors.New("the previous containers had no single version to restore")
+	}
+	// On restart only the release variables survived. Use the containers we
+	// see now to check dependencies, never to retag the previous images.
+	current := was
+	if was == nil && s.VersionVar != "" {
+		list, err := containers(ctx, s.Project)
+		if err != nil {
+			return err
+		}
+		current, err = inspect(ctx, list)
+		if err != nil {
+			return err
+		}
+	}
+	pull, change, err := releaseTargets(ctx, s, old, current)
+	if err != nil {
+		return err
+	}
 	for _, c := range was { // a name such as app:latest means the new image by now
+		if len(pull) > 0 && !slices.Contains(pull, c.Config.Labels[serviceKey]) {
+			continue
+		}
 		if ref := c.Config.Image; ref != "" && !strings.Contains(ref, "@") && !strings.HasPrefix(ref, "sha256:") {
 			_, _ = run(ctx, "docker", "tag", c.Image, ref)
 		}
@@ -279,113 +362,94 @@ func (a *Agent) dockerGoBack(ctx context.Context, s wire.DockerSpec, old []wire.
 			return err
 		}
 	}
-	return a.dockerUp(ctx, s, old, emit, "Go back")
+	return a.dockerUp(ctx, s, old, was, emit, "Go back", change...)
 }
 
 // dockerUp brings the app to what its files and vars say, and waits until it
 // answers.
-func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, emit func(any) error, step string) error {
+func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, was []inspected, emit func(any) error, step string, change ...string) error {
 	if err := timed(emit, step, func(line func(string)) error {
-		return said(ctx, line, compose(ctx, s.DockerRef, vars, "up", "--detach", "--no-build", "--pull", "missing"))
+		args := []string{"up", "--detach", "--no-build", "--pull", "missing"}
+		if len(change) > 0 {
+			args = append(append(args, "--no-deps"), change...)
+		}
+		return said(ctx, line, compose(ctx, s.DockerRef, vars, args...))
 	}); err != nil {
 		return err
 	}
-	return timed(emit, "Health check", func(line func(string)) error { return dockerHealthy(ctx, s, line) })
+	return timed(emit, "Health check", func(line func(string)) error { return dockerHealthy(ctx, s, vars, was, line) })
 }
 
-// dockerHealthy waits until no container is starting or failing, and the
-// app's own address answers.
-func dockerHealthy(ctx context.Context, s wire.DockerSpec, line func(string)) error {
-	limit := time.Now().Add(time.Duration(s.HealthSecs) * time.Second)
-	hc := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer hc.CloseIdleConnections()
-	restarts := map[string]int{}
-	good := 0
-	for {
-		l, err := containers(ctx, s.Project)
-		if err != nil {
-			return err
-		}
-		in, err := inspect(ctx, l)
-		why, bad := "", ""
-		if err != nil {
-			why = err.Error()
-		}
-		if len(l) == 0 {
-			why = "no container was started"
-		}
-		for i, c := range in {
-			name := l[i].name()
-			n, seen := restarts[c.ID]
-			restarts[c.ID] = c.RestartCount
-			switch st := c.State; {
-			case st.Status == "exited" && st.ExitCode == 0, st.Status == "created": // ran once, or isn't meant to run
-			case st.Status != "running":
-				why, bad = fmt.Sprintf("%s is %s (exit code %d)", name, st.Status, st.ExitCode), c.ID
-			case seen && c.RestartCount > n:
-				why, bad = name+" keeps restarting", c.ID
-			case st.Health != nil && st.Health.Status != "healthy":
-				why, bad = name+" is "+st.Health.Status, c.ID
-			}
-		}
-		if why == "" && s.Health != "" {
-			req, err := http.NewRequestWithContext(ctx, "GET", s.Health, nil)
-			if err != nil {
-				return err
-			}
-			res, err := hc.Do(req)
-			if err != nil {
-				why = s.Health + " doesn't answer"
-			} else {
-				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
-				res.Body.Close()
-				if res.StatusCode >= 400 {
-					why = fmt.Sprintf("%s answers %d", s.Health, res.StatusCode)
-				}
-			}
-		}
-		if good++; why != "" {
-			good = 0
-		}
-		if good >= 3 { // over four seconds, so one that crashes right away is noticed
-			line(fmt.Sprintf("%d containers are fine", len(l)))
-			if s.Health != "" {
-				line(s.Health + " answers")
-			}
-			return nil
-		}
-		if time.Now().After(limit) && why != "" {
-			if bad != "" {
-				if out, err := exec.CommandContext(ctx, "docker", "logs", "--tail", "20", bad).CombinedOutput(); err == nil {
-					for l := range strings.Lines(string(out)) {
-						line(strings.TrimRight(l, "\r\n"))
-					}
-				}
-			}
-			return errors.New(why)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
+// deployedSince says whether somebody else has dealt with a deploy that was cut
+// off: another version runs, or the new one does and is healthy.
+func deployedSince(ctx context.Context, d dockerMark) (bool, error) {
+	s := d.Spec
+	if s.VersionVar == "" || len(d.New) == 0 {
+		return false, nil
 	}
+	before, err := deploymentServices(ctx, s, d.Old)
+	if err != nil {
+		return false, err
+	}
+	after, err := deploymentServices(ctx, s, d.New)
+	if err != nil {
+		return false, err
+	}
+	now, in, err := nowRunning(ctx, s)
+	if err != nil {
+		return false, err
+	}
+	other, all := false, true
+	for _, c := range in {
+		name, image := c.Config.Labels[serviceKey], c.Config.Image
+		if !after[name].versioned || after[name].job {
+			continue
+		}
+		other = other || image != before[name].image && image != after[name].image
+		all = all && image == after[name].image
+	}
+	if !other && (!all || sameVars(d.Old, d.New) || dockerHealthy(ctx, s, d.New, nil, func(string) {}) != nil) {
+		return false, nil
+	}
+	// The cut-off deploy may have left its own version in .env.
+	env, _ := parseDotenv(readFile(s.EnvFile()))
+	if v := value(now, s.VersionVar); v != "" && value(env, s.VersionVar) == value(d.New, s.VersionVar) {
+		return true, setVersion(s, v)
+	}
+	return true, nil
 }
 
 // recoverDocker finishes going back where a restart of the agent cut in.
 func (a *Agent) recoverDocker(ctx context.Context) {
 	marks, _ := filepath.Glob(filepath.Join(a.StateDir, "docker", "*", "deploying"))
 	for _, m := range marks {
+		project := filepath.Base(filepath.Dir(m))
+		unlock, err := a.lock("docker/" + project)
+		if err != nil {
+			continue
+		}
 		var d dockerMark
-		if json.Unmarshal([]byte(readFile(m)), &d) == nil && d.Spec.Validate() == nil {
+		if json.Unmarshal([]byte(readFile(m)), &d) == nil && d.Spec.Project == project && d.Spec.Validate() == nil {
 			a.Log.Warn("a deploy was cut off", "docker", d.Spec.Project)
 			if v := value(d.Old, d.Spec.VersionVar); v != "" || d.Spec.VersionVar == "" {
-				if err := a.dockerGoBack(ctx, d.Spec, d.Old, nil, func(any) error { return nil }); err != nil {
+				var over bool
+				if over, err = deployedSince(ctx, d); err == nil && !over {
+					err = a.dockerGoBack(ctx, d.Spec, d.Old, nil, func(any) error { return nil })
+				}
+				if over {
+					a.Log.Info("a newer deploy is live, so nothing goes back", "docker", d.Spec.Project)
+				}
+				if err != nil {
 					a.Log.Error("recover", "docker", d.Spec.Project, "err", err)
 				}
 			}
 		}
-		os.Remove(m)
+		// Docker can start later than the agent. A failed recovery needs
+		// the same marker when the agent next starts.
+		if err == nil {
+			os.Remove(m)
+		}
+		unlock()
 	}
 }
 
@@ -452,7 +516,7 @@ func (a *Agent) dockerEnvSave(ctx context.Context, r wire.DockerEnvSave, emit fu
 	}); err != nil || !r.Apply || len(was) == 0 {
 		return err
 	}
-	return a.applyOrUndo(ctx, s, s.EnvFile(), old, vars, emit)
+	return a.applyOrUndo(ctx, s, s.EnvFile(), old, vars, was, emit)
 }
 
 // changeFile replaces .env or the compose file, keeps the old one, and makes
@@ -479,14 +543,14 @@ func (a *Agent) changeFile(ctx context.Context, s wire.DockerSpec, file, kind, o
 	return nil
 }
 
-func (a *Agent) applyOrUndo(ctx context.Context, s wire.DockerSpec, file, old string, vars []wire.EnvVar, emit func(any) error) error {
-	err := a.dockerUp(ctx, s, vars, emit, "Restart what changed")
+func (a *Agent) applyOrUndo(ctx context.Context, s wire.DockerSpec, file, old string, vars []wire.EnvVar, was []inspected, emit func(any) error) error {
+	err := a.dockerUp(ctx, s, vars, was, emit, "Restart what changed")
 	if err == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(s.HealthSecs)*time.Second+5*time.Minute)
 	defer cancel()
-	if e := errors.Join(replaceFile(file, old), a.dockerUp(ctx, s, vars, emit, "Go back")); e != nil {
+	if e := errors.Join(replaceFile(file, old), a.dockerUp(ctx, s, vars, was, emit, "Go back")); e != nil {
 		return fmt.Errorf("%w. Going back didn't work either: %w", err, e)
 	}
 	return fmt.Errorf("%w. The change was taken back, and what ran before runs again", err)
@@ -533,7 +597,7 @@ func (a *Agent) dockerFileSave(ctx context.Context, r wire.DockerFileSave, emit 
 	}); err != nil || len(was) == 0 {
 		return err
 	}
-	return a.applyOrUndo(ctx, s, file, old, vars, emit)
+	return a.applyOrUndo(ctx, s, file, old, vars, was, emit)
 }
 
 // --- new apps

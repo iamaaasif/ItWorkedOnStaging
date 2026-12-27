@@ -94,7 +94,8 @@ export interface DockerList { docker: string; compose: boolean; apps: { project:
 export interface DockerSpec { project: string; dir: string; files: string[]; versionVar: string; vars: { key: string; value: string }[]; migrate?: string; health?: string; healthSecs: number; script?: string; back?: string }
 export interface DockerApp { id: number; serverId: string; server: string; project: string; productId: number; product: string; environment: Env; spec: DockerSpec }
 export interface DockerInfo {
-  project: string; dir?: string; containers: DockerContainer[]; version: string; suggest: DockerSpec; scripts: string[]; databases: string[]; volumes: string[]; outside: string[]; problem: string
+  missingServices?: string[] | null
+  project: string; dir?: string; containers: DockerContainer[]; version: string; versionConflict?: boolean; suggest: DockerSpec; scripts: string[]; databases: string[]; volumes: string[]; outside: string[]; problem: string
   services: { name: string; image: string; build: boolean }[]; history: { version: string; at: number; seen: boolean }[]
 }
 export interface CyberStatus { found: boolean; version: string; connected: boolean; since: number }

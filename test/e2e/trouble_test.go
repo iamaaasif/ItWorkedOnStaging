@@ -129,13 +129,23 @@ func TestTrouble(t *testing.T) {
 	t.Log("--- the agent is killed during a build")
 	j := deploy()
 	building()
-	sh("systemctl kill -s KILL iwos-agent")
+	agentPID := func() string { return sh("systemctl show --value -p MainPID iwos-agent") }
+	before := agentPID()
+	if before == "" || before == "0" {
+		t.Fatal("the agent has no main process to kill")
+	}
+	// Leave the build running so recovery has to clean it up. Signalling the
+	// whole unit can race with systemd as it removes the helper processes.
+	sh("systemctl kill --kill-whom=main -s KILL iwos-agent")
 	if st, log := e.job(j); st != "failed" {
 		t.Fatalf("job after the agent died: %s\n%s", st, log)
 	} else {
 		t.Log(lastJob()["error"])
 	}
-	eventually(t, "agent again", online)
+	eventually(t, "a new agent process", func() bool {
+		pid := agentPID()
+		return pid != "" && pid != "0" && pid != before && online()
+	})
 	tidy("r-0001")
 	live("1.0.0")
 

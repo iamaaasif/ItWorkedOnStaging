@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -121,7 +122,7 @@ func containers(ctx context.Context, project string) ([]container, error) {
 	if err := dockerAPI(ctx, "GET", q, &l); err != nil {
 		return nil, err
 	}
-	l = slices.DeleteFunc(l, func(c container) bool { return c.Labels["com.docker.compose.oneoff"] == "True" })
+	l = slices.DeleteFunc(l, func(c container) bool { return strings.EqualFold(c.Labels["com.docker.compose.oneoff"], "true") })
 	slices.SortFunc(l, func(a, b container) int { return strings.Compare(a.name(), b.name()) })
 	return l, nil
 }
@@ -344,9 +345,10 @@ type inspected struct {
 	}
 	RestartCount int
 	State        struct {
-		Status   string
-		ExitCode int
-		Health   *struct{ Status string }
+		Status    string
+		StartedAt string
+		ExitCode  int
+		Health    *struct{ Status string }
 	}
 }
 
@@ -369,14 +371,49 @@ func inspect(ctx context.Context, l []container) ([]inspected, error) {
 	return out, nil
 }
 
+// Compose keeps disabled profiles in the uninterpolated model. Use observed
+// variables to resolve which services are enabled before comparing versions.
+func activeRelease(ctx context.Context, s wire.DockerSpec, f *composeFile, in []inspected) (map[string]string, string, []string, error) {
+	var missing []string
+	if len(in) > 0 {
+		hints := map[string]string{}
+		count := map[string]int{}
+		for _, c := range in {
+			count[c.Config.Labels[serviceKey]]++
+			got, _ := matchImage(f.Services[c.Config.Labels[serviceKey]].Image, c.Config.Image)
+			for key, v := range got {
+				hints[key] = v
+			}
+		}
+		plan, err := resolveServices(ctx, s, merge(s.Vars, hints))
+		if err != nil {
+			return nil, "", nil, err
+		}
+		// An empty list means every active replica is accounted for.
+		// A nil list means the service plan has not been checked.
+		missing = []string{}
+		for name, svc := range plan {
+			if !svc.job && count[name] < svc.count {
+				missing = append(missing, name)
+			}
+		}
+		slices.Sort(missing)
+		active := &composeFile{Services: maps.Clone(f.Services)}
+		for name := range active.Services {
+			if svc, ok := plan[name]; !ok || svc.job {
+				delete(active.Services, name)
+			}
+		}
+		f = active
+	}
+	vars, tag := running(f, in)
+	return vars, tag, missing, nil
+}
+
 // running works out the version and the other variables that the containers
-// were started with. When they differ, the first service that has them wins.
+// were started with. A blank value records a disagreement between replicas.
 func running(f *composeFile, in []inspected) (vars map[string]string, tag string) {
 	vars = map[string]string{}
-	in = slices.Clone(in)
-	slices.SortFunc(in, func(a, b inspected) int {
-		return strings.Compare(a.Config.Labels[serviceKey], b.Config.Labels[serviceKey])
-	})
 	count := map[string]int{}
 	for _, s := range f.Services {
 		if _, t := matchImage(s.Image, ""); t != "" {
@@ -389,11 +426,15 @@ func running(f *composeFile, in []inspected) (vars map[string]string, tag string
 		}
 	}
 	for _, c := range in {
-		got, _ := matchImage(f.Services[c.Config.Labels[serviceKey]].Image, c.Config.Image)
-		for k, v := range got {
-			if _, ok := vars[k]; !ok {
-				vars[k] = v
+		tmpl := f.Services[c.Config.Labels[serviceKey]].Image
+		got, _ := matchImage(tmpl, c.Config.Image)
+		for _, m := range composeVar.FindAllStringSubmatch(tmpl, -1) {
+			k := first(m[1], m[2])
+			v := got[k]
+			if old, ok := vars[k]; ok && old != v {
+				v = ""
 			}
+			vars[k] = v
 		}
 	}
 	return
@@ -468,11 +509,18 @@ func (a *Agent) dockerInfo(ctx context.Context, r wire.DockerRef) (*wire.DockerI
 	if err != nil {
 		return nil, err
 	}
-	vars, tag := running(f, in)
-	out.Version, out.Suggest.VersionVar = vars[tag], tag
+	vars, tag, missing, err := activeRelease(ctx, out.Suggest, f, in)
+	if err != nil {
+		out.Problem = err.Error()
+		return out, nil
+	}
+	out.Version, out.Suggest.VersionVar, out.MissingServices = vars[tag], tag, missing
+	if v, ok := vars[tag]; ok && v == "" {
+		out.VersionConflict = true
+	}
 	env, _ := parseDotenv(readFile(r.EnvFile()))
 	for k, v := range vars {
-		if k != tag && !slices.ContainsFunc(env, func(e wire.EnvVar) bool { return e.Key == k }) {
+		if k != tag && v != "" && !slices.ContainsFunc(env, func(e wire.EnvVar) bool { return e.Key == k }) {
 			out.Suggest.Vars = append(out.Suggest.Vars, wire.EnvVar{Key: k, Value: v})
 		}
 	}

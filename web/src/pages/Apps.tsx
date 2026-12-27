@@ -157,7 +157,7 @@ export function NewApp() {
       }}>
         <div className="cards kinds" role="radiogroup" aria-label="Kind of app">{KINDS.map(([k, name, about]) => <label key={k} className={`pn card kind ${spec.kind === k ? 'on' : ''}`}><input type="radio" name="kind" className="sr" checked={spec.kind === k} onChange={() => pick(k)} /><b>{name}</b><span className="mu sm">{about}</span></label>)}</div>
         <div className="fields pairs">
-          <Field label="Name" hint="Lower-case letters, digits and dashes. It can't be changed later."><input className="inp mono" required autoFocus value={f.name} onChange={(e) => set({ ...f, name: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} placeholder="dakly-api" maxLength={28} /></Field>
+          <Field label="Name" hint="Lower-case letters, digits and dashes. It can't be changed later."><input className="inp mono" required autoFocus value={f.name} onChange={(e) => set({ ...f, name: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} placeholder="shop-api" maxLength={28} /></Field>
           <Field label="Product"><select className="inp" required value={f.product} onChange={(e) => set({ ...f, product: e.target.value })}><option value="">Pick one</option>{products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
           <Field label="Environment"><select className="inp" value={f.environment} onChange={(e) => set({ ...f, environment: e.target.value as Env })}><option value="production">Production</option><option value="staging">Staging</option></select></Field>
           <ServerSelect servers={servers} value={f.server} set={(server) => set({ ...f, server })} />
