@@ -179,7 +179,7 @@ func (a *Agent) dockerDeploy(ctx context.Context, d wire.DockerDeploy, emit func
 		return nil, err
 	}
 	// A cut-off deploy that couldn't be undone is over once another one works.
-	os.Remove(filepath.Join(a.dockerState(s.Project), "deploying"))
+	os.Remove(a.markFile(s.Project))
 	return &rel, a.addDockerHistory(s.Project, rel)
 }
 
@@ -266,6 +266,29 @@ type dockerMark struct {
 	Spec wire.DockerSpec `json:"spec"`
 	Old  []wire.EnvVar   `json:"old"`
 	New  []wire.EnvVar   `json:"new"`
+	// Left has the containers there were when going back failed. One that was
+	// made later is somebody else's work.
+	Left []string `json:"left,omitempty"`
+}
+
+func (a *Agent) markFile(project string) string {
+	return filepath.Join(a.dockerState(project), "deploying")
+}
+
+// keepMark leaves a failed way back for the next start of the agent.
+func (a *Agent) keepMark(ctx context.Context, d dockerMark) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	l, err := containers(ctx, d.Spec.Project)
+	if err != nil {
+		return err
+	}
+	d.Left = nil
+	for _, c := range l {
+		d.Left = append(d.Left, c.ID)
+	}
+	b, _ := json.Marshal(d)
+	return writeAtomic(a.markFile(d.Spec.Project), b, 0o600, 0, 0)
 }
 
 func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.DockerRelease, back bool, old []wire.EnvVar, was []inspected, emit func(any) error) error {
@@ -300,12 +323,11 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 			return fmt.Errorf("%w. Nothing was restarted", err)
 		}
 	}
-	mark := filepath.Join(a.dockerState(s.Project), "deploying")
-	b, _ := json.Marshal(dockerMark{Spec: s, Old: old, New: vars})
+	mark, d := a.markFile(s.Project), dockerMark{Spec: s, Old: old, New: vars}
+	b, _ := json.Marshal(d)
 	if err := writeAtomic(mark, b, 0o600, 0, 0); err != nil {
 		return err
 	}
-	defer os.Remove(mark)
 	err = setVersion(s, rel.Version)
 	if err == nil {
 		err = a.dockerUp(ctx, s, vars, was, emit, "Restart", change...)
@@ -314,13 +336,14 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 		return nil
 	}
 	if len(was) == 0 || (s.VersionVar != "" && value(old, s.VersionVar) == "") {
+		os.Remove(mark) // No prior release to retry.
 		return err
 	}
 	// Whatever went wrong, also a cancelled job, what ran before comes back.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(s.HealthSecs)*time.Second+5*time.Minute)
 	defer cancel()
 	if e := a.dockerGoBack(ctx, s, old, was, emit); e != nil {
-		return fmt.Errorf("%w. Going back didn't work either: %w", err, e)
+		return fmt.Errorf("%w. Going back didn't work either: %w", err, errors.Join(e, a.keepMark(ctx, d)))
 	}
 	if v := value(old, s.VersionVar); v != "" {
 		return fmt.Errorf("%w. Version %s runs again", err, v)
@@ -366,7 +389,7 @@ func (a *Agent) dockerGoBack(ctx context.Context, s wire.DockerSpec, old []wire.
 }
 
 // dockerUp brings the app to what its files and vars say, and waits until it
-// answers.
+// answers. An app that is healthy again has nothing left to recover from.
 func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.EnvVar, was []inspected, emit func(any) error, step string, change ...string) error {
 	if err := timed(emit, step, func(line func(string)) error {
 		args := []string{"up", "--detach", "--no-build", "--pull", "missing"}
@@ -377,13 +400,26 @@ func (a *Agent) dockerUp(ctx context.Context, s wire.DockerSpec, vars []wire.Env
 	}); err != nil {
 		return err
 	}
-	return timed(emit, "Health check", func(line func(string)) error { return dockerHealthy(ctx, s, vars, was, line) })
+	if err := timed(emit, "Health check", func(line func(string)) error { return dockerHealthy(ctx, s, vars, was, line) }); err != nil {
+		return err
+	}
+	os.Remove(a.markFile(s.Project))
+	return nil
 }
 
 // deployedSince says whether somebody else has dealt with a deploy that was cut
 // off: another version runs, or the new one does and is healthy.
 func deployedSince(ctx context.Context, d dockerMark) (bool, error) {
 	s := d.Spec
+	if len(d.Left) > 0 {
+		l, err := containers(ctx, s.Project)
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(l, func(c container) bool { return c.State != "exited" && c.State != "created" }) {
+			return false, errors.New("the app was stopped, so it stays that way")
+		}
+	}
 	if s.VersionVar == "" || len(d.New) == 0 {
 		return false, nil
 	}
@@ -405,10 +441,20 @@ func deployedSince(ctx context.Context, d dockerMark) (bool, error) {
 		if !after[name].versioned || after[name].job {
 			continue
 		}
-		other = other || image != before[name].image && image != after[name].image
+		theirs := len(d.Left) > 0 && !slices.Contains(d.Left, c.ID)
+		other = other || image != before[name].image && (theirs || image != after[name].image)
 		all = all && image == after[name].image
 	}
-	if !other && (!all || sameVars(d.Old, d.New) || dockerHealthy(ctx, s, d.New, nil, func(string) {}) != nil) {
+	if other {
+		// Do not undo an operator's work, or forget the old release while
+		// the replacement is incomplete. A single new image proves neither.
+		if value(now, s.VersionVar) == "" {
+			return false, errors.New("the containers disagree on the replacement version")
+		}
+		if err := verifyContainers(ctx, s, now, nil, func(string) {}, false); err != nil {
+			return false, fmt.Errorf("cannot confirm the replacement release: %w", err)
+		}
+	} else if !all || sameVars(d.Old, d.New) || dockerHealthy(ctx, s, d.New, nil, func(string) {}) != nil {
 		return false, nil
 	}
 	// The cut-off deploy may have left its own version in .env.
@@ -434,7 +480,9 @@ func (a *Agent) recoverDocker(ctx context.Context) {
 			if v := value(d.Old, d.Spec.VersionVar); v != "" || d.Spec.VersionVar == "" {
 				var over bool
 				if over, err = deployedSince(ctx, d); err == nil && !over {
-					err = a.dockerGoBack(ctx, d.Spec, d.Old, nil, func(any) error { return nil })
+					if err = a.dockerGoBack(ctx, d.Spec, d.Old, nil, func(any) error { return nil }); err != nil {
+						err = errors.Join(err, a.keepMark(ctx, d))
+					}
 				}
 				if over {
 					a.Log.Info("a newer deploy is live, so nothing goes back", "docker", d.Spec.Project)

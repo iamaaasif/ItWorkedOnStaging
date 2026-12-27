@@ -624,6 +624,9 @@ func (a *Agent) dockerAction(ctx context.Context, r wire.DockerAction) error {
 	if r.Action == "restart" && r.Target == "" { // jobs that ran once and ended stay ended
 		l = slices.DeleteFunc(l, func(c container) bool { return c.State == "exited" && strings.HasPrefix(c.Status, "Exited (0)") })
 	}
+	if r.Action == "stop" && r.Project != "" { // the next start of the agent must not undo this
+		os.Remove(a.markFile(r.Project))
+	}
 	var wg sync.WaitGroup
 	errs := make([]error, len(l))
 	for i, c := range l {
