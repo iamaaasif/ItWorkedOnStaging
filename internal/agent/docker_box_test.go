@@ -496,3 +496,55 @@ func TestDockerLateRecovery(t *testing.T) {
 		t.Fatal("the mark outlived a good deploy")
 	}
 }
+
+// A failed immediate rollback still needs the old release on the next start.
+func TestDockerRetryFailedRollback(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	s := b.shopSpec()
+	b.sh(`cd /opt/shop && echo SETUP_CODE=3 >> .env && sed -i 's|^volumes:$|  setup:\n    image: ${SHOP_REGISTRY}/shop-api:${SHOP_TAG}\n    entrypoint: ["sh", "-c", "exit $${SETUP_CODE:-0}"]\n    env_file: .env\nvolumes:|' compose.yml`)
+	b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, "Going back didn't work either")
+	mark := filepath.Join(b.a.dockerState(s.Project), "deploying")
+	if !exists(mark) {
+		t.Fatal("the failed rollback lost its recovery record")
+	}
+	b.sh("sed -i /SETUP_CODE/d /opt/shop/.env")
+	b.a.recoverDocker(context.Background())
+	b.shopIs("1.0")
+	b.sh("docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' shop-setup-1 | grep -qx 'exited 0'")
+	if exists(mark) {
+		t.Fatal("successful retry left a recovery record")
+	}
+}
+
+// One newer API container does not prove that the whole app was replaced.
+func TestDockerPartialManualRecovery(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	s := b.shopSpec()
+	mark := filepath.Join(b.a.dockerState(s.Project), "deploying")
+	tag := func(v string) []wire.EnvVar { return merge(s.Vars, map[string]string{"SHOP_TAG": v}) }
+	data, err := json.Marshal(dockerMark{Spec: s, Old: tag("1.0"), New: tag("2.0-broken")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Dir(mark), 0o700), os.WriteFile(mark, data, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	const update = "cd /opt/shop && SHOP_REGISTRY=127.0.0.1:5000/shop SHOP_TAG=1.1 docker compose up -d --no-deps "
+	b.sh("echo SHOP_TAG=2.0-broken >> /opt/shop/.env")
+	b.sh(update + "api")
+	b.a.recoverDocker(context.Background())
+	b.shopIs("1.1")
+	b.sh("docker inspect -f '{{.Config.Image}}' shop-worker-1 | grep -q ':1.0$'")
+	b.sh("grep -qx SHOP_TAG=2.0-broken /opt/shop/.env")
+	if !exists(mark) {
+		t.Fatal("a mixed API and worker release cleared the recovery record")
+	}
+	b.sh(update + "worker")
+	b.a.recoverDocker(context.Background())
+	b.sh("grep -qx SHOP_TAG=1.1 /opt/shop/.env")
+	if exists(mark) {
+		t.Fatal("a completed manual release still needs recovery")
+	}
+}

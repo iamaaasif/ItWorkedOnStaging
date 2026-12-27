@@ -305,7 +305,6 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 	if err := writeAtomic(mark, b, 0o600, 0, 0); err != nil {
 		return err
 	}
-	defer os.Remove(mark)
 	err = setVersion(s, rel.Version)
 	if err == nil {
 		err = a.dockerUp(ctx, s, vars, was, emit, "Restart", change...)
@@ -314,14 +313,17 @@ func (a *Agent) dockerSwitch(ctx context.Context, s wire.DockerSpec, rel wire.Do
 		return nil
 	}
 	if len(was) == 0 || (s.VersionVar != "" && value(old, s.VersionVar) == "") {
+		os.Remove(mark) // No prior release to retry.
 		return err
 	}
 	// Whatever went wrong, also a cancelled job, what ran before comes back.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(s.HealthSecs)*time.Second+5*time.Minute)
 	defer cancel()
 	if e := a.dockerGoBack(ctx, s, old, was, emit); e != nil {
+		// Keep the recovery record so the next agent start can retry.
 		return fmt.Errorf("%w. Going back didn't work either: %w", err, e)
 	}
+	os.Remove(mark)
 	if v := value(old, s.VersionVar); v != "" {
 		return fmt.Errorf("%w. Version %s runs again", err, v)
 	}
@@ -408,7 +410,16 @@ func deployedSince(ctx context.Context, d dockerMark) (bool, error) {
 		other = other || image != before[name].image && image != after[name].image
 		all = all && image == after[name].image
 	}
-	if !other && (!all || sameVars(d.Old, d.New) || dockerHealthy(ctx, s, d.New, nil, func(string) {}) != nil) {
+	if other {
+		// Do not undo an operator's work, or forget the old release while
+		// the replacement is incomplete. A single new image proves neither.
+		if value(now, s.VersionVar) == "" {
+			return false, errors.New("the containers disagree on the replacement version")
+		}
+		if err := verifyContainers(ctx, s, now, nil, func(string) {}, false); err != nil {
+			return false, fmt.Errorf("cannot confirm the replacement release: %w", err)
+		}
+	} else if !all || sameVars(d.Old, d.New) || dockerHealthy(ctx, s, d.New, nil, func(string) {}) != nil {
 		return false, nil
 	}
 	// The cut-off deploy may have left its own version in .env.
