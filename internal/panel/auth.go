@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,8 +220,7 @@ func (p *Panel) handleSetupBegin(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	sec := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(p.setupTOTP)
-	uri := "otpauth://totp/ItWorkedOnStaging:" + url.PathEscape(in.Email) + "?secret=" + sec + "&issuer=ItWorkedOnStaging"
-	return reply(w, map[string]string{"secret": sec, "uri": uri})
+	return reply(w, map[string]string{"secret": sec, "uri": totpURI(in.Email, sec)})
 }
 
 func (p *Panel) handleSetup(w http.ResponseWriter, r *http.Request) error {

@@ -1,7 +1,7 @@
 import { appState, tone } from '../dockerState'
 import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
-import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useShell } from '../ui'
+import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useAdmin, useShell } from '../ui'
 import { BackupsPage } from './Backups'
 import { EnvBackup } from './EnvBackup'
 import { parseEnv } from './EnvEditor'
@@ -64,6 +64,7 @@ const SECTIONS = [['', 'Overview'], ['logs', 'Logs'], ['env', 'Env vars'], ['fil
 export function DockerPage({ sid, project, tab }: { sid: string; project: string; tab: string }) {
   const { destroy } = useShell()
   const base = `/servers/${sid}/docker/${project}`
+  const admin = useAdmin()
   const { data, error, reload } = useData<{ info: DockerInfo; app: DockerApp | null; server: Server }>(base, ['job', 'server'])
   const [target, setTarget] = useState('')
   if (!data) return <><Link href={`/servers/${sid}/docker`} className="sm">← Docker on this server</Link><Loading error={error} retry={reload} /></>
@@ -98,7 +99,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       </>}
       {tab === 'logs' && <Panel title="Logs" side={<select className="inp" aria-label="Container" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">All containers</option>{info.containers.map((c) => <option key={c.id} value={c.service || c.name}>{c.service || c.name}</option>)}</select>}>
         <LiveLog key={target} url={`/api${base}/logs?target=${encodeURIComponent(target)}`} /></Panel>}
-      {tab === 'env' && <EnvFile base={base} server={sid} project={project} watching={watching} />}
+      {tab === 'env' && <EnvFile base={base} server={sid} project={project} watching={watching || !admin} />}
       {tab === 'file' && <ComposeFile base={base} watching={watching} />}
       {tab === 'settings' && (info.problem && !app ? <div className="empty">The compose file has to work first.</div> : <Settings key={JSON.stringify(app)} base={base} info={info} app={app} onSaved={reload} />)}
       {tab === 'backups' && <>
@@ -187,6 +188,7 @@ let nextId = 1
 
 function EnvFile({ base, server, project, watching }: { base: string; server: string; project: string; watching: boolean }) {
   const { toast, watch } = useShell()
+  const admin = useAdmin()
   const { data, error, reload } = useData<{ keys: string[]; sum: string; saves: number[] }>(`${base}/env`, ['job'])
   const [rows, setRows] = useState<Line[]>([])
   const [shown, setShown] = useState<Record<string, string> | null>(null)
@@ -225,7 +227,7 @@ function EnvFile({ base, server, project, watching }: { base: string; server: st
     setOpen(''); setText(''); toast(vars.size ? `${vars.size} read. Check them, then save.` : 'No variables found in that text.', !vars.size)
   }
   return (
-    <Panel title="Env vars" side={<>
+    <Panel title="Env vars" side={admin && <>
       {data.saves.length > 0 && <button className="btn sm" onClick={() => setOpen('history')}>Earlier versions</button>}
       <button className="btn sm" onClick={() => setOpen('import')}>Import .env</button>
       <button className="btn sm" onClick={() => setOpen('backup')}>Back up</button>

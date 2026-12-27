@@ -157,8 +157,8 @@ func TestEverythingNeedsSignIn(t *testing.T) {
 		t.Fatalf("only %d routes checked", n)
 	}
 	open := strings.Count(string(src), `open("`)
-	if open != 6 {
-		t.Fatalf("%d routes are open without signing in, expected 6; is the new one meant to be?", open)
+	if open != 8 {
+		t.Fatalf("%d routes are open without signing in, expected 8; is the new one meant to be?", open)
 	}
 }
 

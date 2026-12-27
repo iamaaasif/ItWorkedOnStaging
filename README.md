@@ -20,7 +20,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built: more than one user, deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+Not built: roles per server or product, deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
 ## Servers that already run something
 
@@ -40,6 +40,21 @@ The agent looks around before it does anything. If it finds websites, a control 
 | fail2ban | Yes | Yes; rules set up by hand stay | Shown |
 | Websites, SSL and mailboxes in CyberPanel, through its API | | Once connected | Once connected |
 | Deploying, editing or backing up the sites that were there before | | No, they are only listed | No |
+
+### Team
+
+The owner invites people under **Settings, Team**, and gives each a role. An invitation is a link that works once, for 3 days. Everyone picks their own password and has their own 2FA, and the audit log names them.
+
+| | Viewer | Developer | Admin | Owner |
+| --- | --- | --- | --- | --- |
+| See servers, apps, logs, domains, backups, activity, and an app's files with `.env` values hidden | Yes | Yes | Yes | Yes |
+| Deploy, go back a version, restart, download an app's files | | Yes | Yes | Yes |
+| Change anything else, see secrets and database content, delete | | | Yes | Yes |
+| Team, connected accounts, alerts, backup storage | | | | Yes |
+
+- A role covers all servers and products. A change of role works at once, and removing somebody signs them out at once.
+- If the panel only opens from certain addresses, add theirs with the invitation or under **Who can open the panel**. Somebody who is kept out sees the address to send you. An address that came with an invitation goes when that person is removed.
+- Lost password or phone: remove the person and invite them again. There is one owner.
 
 ### Backing up env vars
 
@@ -141,7 +156,7 @@ With Go 1.27 and Node 22 or newer installed, `make deb VERSION=1.0.0` does the s
 
 The panel doesn't start until you say who may open it. Set one of these, or both, and then a visitor has to pass both:
 
-- `IWOS_ALLOW`, a list of your addresses, such as those of your office or VPN. Behind a Cloudflare Tunnel or proxy also set `IWOS_TRUST_PROXY` to the proxy's address, or every visitor seems to come from the proxy. Don't list the proxy's own address in `IWOS_ALLOW`: that would let everyone in who comes through it.
+- `IWOS_ALLOW`, a list of your addresses, such as those of your office or VPN. The owner can add more in the panel, under Settings. Behind a Cloudflare Tunnel or proxy also set `IWOS_TRUST_PROXY` to the proxy's address, or every visitor seems to come from the proxy. Don't list the proxy's own address in `IWOS_ALLOW`: that would let everyone in who comes through it.
 - `IWOS_ACCESS_TEAM` and `IWOS_ACCESS_AUD`, for Cloudflare Access. The panel checks the signature Access puts on each request, so going around Access doesn't work.
 
 `IWOS_ALLOW=0.0.0.0/0,::/0` lets everyone reach the login page, if you really want that.

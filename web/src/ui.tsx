@@ -109,6 +109,9 @@ export function Modal({ title, onClose, wide, children }: { title: string; onClo
 }
 
 /** Runs an async action with a busy flag and an error line. */
+/** What the server allows is decided there; this only hides what can't work. */
+export const useAdmin = () => { const r = useShell().user.role; return r === 'owner' || r === 'admin' }
+
 export function useAction() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
