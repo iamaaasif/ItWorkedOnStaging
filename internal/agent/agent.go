@@ -331,6 +331,14 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.DockerRef) (any, error) { return a.dockerEnv(ctx, r) })
 	case wire.OpDockerFile:
 		return into(body, func(r wire.DockerRef) (any, error) { return a.dockerFile(ctx, r) })
+	case wire.OpDockerDBs:
+		return into(body, func(r wire.DockerRef) (any, error) { return dockerDBs(ctx, r.Project) })
+	case wire.OpDockerDBTables:
+		return into(body, func(r wire.DockerDBRef) (any, error) { return dockerDBTables(ctx, r) })
+	case wire.OpDockerDBRows:
+		return into(body, func(r wire.DockerDBRows) (any, error) { return dockerDBRows(ctx, r) })
+	case wire.OpDockerDBQuery:
+		return into(body, func(r wire.DockerDBSQL) (any, error) { return dockerDBQuery(ctx, r) })
 	case wire.OpDockerAction:
 		return into(body, func(r wire.DockerAction) (any, error) { return nil, a.dockerAction(ctx, r) })
 	case wire.OpDockerDeploy:

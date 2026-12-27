@@ -346,6 +346,7 @@ type inspected struct {
 	RestartCount int
 	State        struct {
 		Status    string
+		Pid       int
 		StartedAt string
 		ExitCode  int
 		Health    *struct{ Status string }

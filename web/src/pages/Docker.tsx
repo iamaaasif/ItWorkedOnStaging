@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
 import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useAdmin, useShell } from '../ui'
 import { BackupsPage } from './Backups'
+import { DockerDatabases } from './Browse'
 import { EnvBackup } from './EnvBackup'
 import { parseEnv } from './EnvEditor'
 
@@ -15,6 +16,8 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
   const { data, error, reload } = useData<{ list: DockerList; saved: DockerApp[] }>(base, ['job'])
   const [open, setOpen] = useState<'' | 'new' | 'login'>('')
   const [log, setLog] = useState('')
+  const [db, setDB] = useState(false)
+  const admin = useAdmin()
   if (!data) return <Panel title="Docker"><Loading error={error} retry={reload} /></Panel>
   const { list, saved } = data
   if (!list.docker) return (
@@ -35,9 +38,10 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
         <p className="pad mu sm">Docker {list.docker} of this server. {!list.compose ? "docker compose doesn't work here, so apps can be looked at and restarted but not deployed." : ''}</p>
         {!list.compose && !watching && <div className="pad" style={{ paddingTop: 0 }}><button className="btn sm" onClick={() => attempt(async () => watch((await post<Job>(`${base}-install`)).id))}>Install Compose</button></div>}
       </Panel>
-      {list.others.length > 0 && <Panel title="Other containers" side={<span className="mu sm">Started without a compose file</span>}>
+      {list.others.length > 0 && <Panel title="Other containers" side={<><span className="mu sm">Started without a compose file</span>{admin && <button className="btn sm" aria-expanded={db} onClick={() => setDB(!db)}>{db ? 'Hide databases' : 'Databases'}</button>}</>}>
         <Containers list={list.others} base={`${base}/-`} watching={watching} reload={reload} onLog={setLog} onStop={(c) => destroy('docker.stop', `${s.id}::${c.name}`, reload)} />
       </Panel>}
+      {db && list.others.length > 0 && <DockerDatabases base={`${base}/-`} server={s.name} watching={watching} />}
       {log && <Modal title={`Log of ${log}`} onClose={() => setLog('')} wide><LiveLog url={`/api${base}/-/logs?target=${encodeURIComponent(log)}`} /></Modal>}
       {open === 'new' && <NewDocker s={s} base={base} onClose={() => setOpen('')} />}
       {open === 'login' && <Login base={base} name={s.name} onClose={() => setOpen('')} />}
@@ -59,7 +63,7 @@ function Containers({ list, base, watching, reload, onLog, onStop }: { list: Doc
   )
 }
 
-const SECTIONS = [['', 'Overview'], ['logs', 'Logs'], ['env', 'Env vars'], ['file', 'Compose file'], ['backups', 'Backups'], ['settings', 'Deploy settings']]
+const SECTIONS = [['', 'Overview'], ['logs', 'Logs'], ['db', 'Databases'], ['env', 'Env vars'], ['file', 'Compose file'], ['backups', 'Backups'], ['settings', 'Deploy settings']]
 
 export function DockerPage({ sid, project, tab }: { sid: string; project: string; tab: string }) {
   const { destroy } = useShell()
@@ -85,7 +89,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       {info.versionConflict && <div className="note wa">The containers disagree on the release. Check each image before deploying or going back.</div>}
       {!!info.missingServices?.length && <div className="note wa">Missing required containers for {info.missingServices.join(', ')}. Check the service and replica counts in Compose.</div>}
       {info.problem && <div className="note wa">The compose file can't be used: {info.problem}. Status, logs and restarts still work.</div>}
-      <nav className="tabs" aria-label="App sections">{SECTIONS.map(([k, l]) => <Link key={k} href={`${base}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
+      <nav className="tabs" aria-label="App sections">{SECTIONS.filter(([k]) => k !== 'db' || admin).map(([k, l]) => <Link key={k} href={`${base}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
       {tab === '' && <>
         {!info.problem && <Deploy key={app ? 'saved' : 'new'} base={base} info={info} app={app} watching={watching} />}
         <Panel title="Containers" side={!!info.containers.length && <>
@@ -99,6 +103,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       </>}
       {tab === 'logs' && <Panel title="Logs" side={<select className="inp" aria-label="Container" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">All containers</option>{info.containers.map((c) => <option key={c.id} value={c.service || c.name}>{c.service || c.name}</option>)}</select>}>
         <LiveLog key={target} url={`/api${base}/logs?target=${encodeURIComponent(target)}`} /></Panel>}
+      {tab === 'db' && <DockerDatabases base={base} server={s.name} watching={watching} />}
       {tab === 'env' && <EnvFile base={base} server={sid} project={project} watching={watching || !admin} />}
       {tab === 'file' && <ComposeFile base={base} watching={watching} />}
       {tab === 'settings' && (info.problem && !app ? <div className="empty">The compose file has to work first.</div> : <Settings key={JSON.stringify(app)} base={base} info={info} app={app} onSaved={reload} />)}

@@ -18,8 +18,10 @@ for v in 1.0 1.1 1.2 2.0-broken 3.0-nomigrate; do
   docker build -q -t "127.0.0.1:5000/shop/shop-migrate:$v" --build-arg VERSION=$v --build-arg FAILS=$f test/docker/migrate >/dev/null
   images+=("127.0.0.1:5000/shop/shop-api:$v" "127.0.0.1:5000/shop/shop-migrate:$v")
 done
-docker image inspect mariadb:11 >/dev/null 2>&1 || docker pull -q mariadb:11
-images+=(mariadb:11)
+for i in mariadb:11 mysql:8.4 postgres:13-alpine postgres:18; do
+  docker image inspect $i >/dev/null 2>&1 || docker pull -q $i
+  images+=($i)
+done
 if ! docker inspect "$name" >/dev/null 2>&1; then
   docker run -d --name "$name" --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw -v /var/lib/docker -v /var/lib/containerd --tmpfs /run iwos-e2e:$ubuntu >/dev/null
   sleep 3

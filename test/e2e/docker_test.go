@@ -59,6 +59,21 @@ func TestDocker(t *testing.T) {
 	e.refused("PUT", shop+"/env", map[string]any{"ifSum": env["sum"], "set": []any{map[string]string{"key": "A", "value": "b"}}}, "watch-only")
 	e.refused("POST", base+"-install", nil, "watch-only")
 	e.refused("POST", "/api/confirm", map[string]string{"kind": "docker.stop", "target": sid + ":shop:"}, "watch-only")
+	// Its database can be read, and only read.
+	sh(`docker exec shop-postgres-1 psql -U shop -d shop -c "CREATE TABLE IF NOT EXISTS looked_at(id int)"`)
+	dbs := e.list(shop + "/db")
+	if len(dbs) != 1 || dbs[0]["problem"] != "" {
+		t.Fatalf("%v", dbs)
+	}
+	db := "?container=shop-postgres-1&name=shop"
+	if l := e.list(shop + "/db/tables" + db); len(l) == 0 {
+		t.Fatal("no tables")
+	}
+	if r := e.ok("POST", shop+"/db/query"+db, map[string]string{"sql": "SELECT 40+2 AS n"}); r["rows"].([]any)[0].([]any)[0] != "42" {
+		t.Fatalf("%v", r)
+	}
+	e.refused("POST", shop+"/db/query"+db, map[string]string{"sql": "WITH x AS (CREATE TABLE y(z int)) SELECT 1"}, "syntax")
+	e.refused("POST", shop+"/db/query"+db, map[string]string{"sql": "DROP TABLE orders"}, "only read")
 	// A copy of the env vars is allowed, for the same code that shows them.
 	place := func(more map[string]any) map[string]any {
 		m := map[string]any{"server": sid, "project": "shop", "pass": "correct horse battery"}
