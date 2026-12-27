@@ -52,6 +52,18 @@ func (a *Agent) survey(ctx context.Context) *wire.Survey {
 		s.Web = append(s.Web, "Apache")
 		s.Sites = append(s.Sites, apacheSites("/etc/apache2/sites-enabled")...)
 	}
+	caddy, caddyErr := findCaddy(ctx)
+	if caddy != nil {
+		s.Web = append(s.Web, "Caddy")
+		if conf, err := caddy.conf(ctx); err != nil {
+			s.Notes = append(s.Notes, sentence(err))
+		} else {
+			s.Sites = append(s.Sites, conf.sites(caddy.file)...)
+		}
+		if l, _ := filepath.Glob(caddyDir + "/site-*.caddy"); len(l) > 0 && !hasImport(readFile(caddy.file)) {
+			s.Notes = append(s.Notes, "The line that reads the panel's sites is gone from "+caddy.file+", so their domains may not work. The next deploy or change to a domain puts it back; to do it now, press Edit on one of them under Domains and save.")
+		}
+	}
 	for i := range s.Sites {
 		x := &s.Sites[i]
 		if x.Aliases == nil {
@@ -96,7 +108,11 @@ func (a *Agent) survey(ctx context.Context) *wire.Survey {
 	}
 	sort.Slice(s.Ports, func(i, j int) bool { return s.Ports[i].Port < s.Ports[j].Port })
 
-	if w := otherWeb(listen); w != "" {
+	if caddy != nil {
+		s.Notes = append(s.Notes, "Caddy serves the web here, and stays in charge of it. Once changes are allowed, the panel can send domains through it to Node.js apps, Docker apps and other local ports. It adds one line to "+caddy.file+" for its own sites and leaves the rest as it is. WordPress, PHP and static sites need a server with Nginx.")
+	} else if caddyErr != nil {
+		s.Notes = append(s.Notes, sentence(caddyErr))
+	} else if w := otherWeb(listen); w != "" {
 		s.Notes = append(s.Notes, w+" already serves the web here, so the panel can't publish sites of its own on this server. Node apps can still run on a local port.")
 	}
 	if s.Mail != nil {
@@ -109,6 +125,11 @@ func (a *Agent) survey(ctx context.Context) *wire.Survey {
 		s.Notes = append(s.Notes, "The panel can only change servers with Ubuntu 22.04 or 24.04, so this one can only be watched.")
 	}
 	return s
+}
+
+func sentence(err error) string {
+	m := err.Error()
+	return strings.ToUpper(m[:1]) + m[1:] + "."
 }
 
 // existing reports whether a server runs something worth protecting.

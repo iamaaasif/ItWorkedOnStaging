@@ -420,7 +420,10 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		})
 
 	case wire.OpStackInfo:
-		return stack(), nil
+		s := stack()
+		c, _ := findCaddy(ctx)
+		s.Caddy = c != nil
+		return s, nil
 	case wire.OpStackInstall:
 		return into(body, func(r wire.StackInstall) (any, error) { return a.installStack(ctx, r.Stack, emit) })
 	case wire.OpAppSetup:

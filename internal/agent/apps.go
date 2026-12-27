@@ -324,7 +324,7 @@ func (a *Agent) recover(ctx context.Context) {
 		}
 		a.Log.Warn("a deploy was cut off", "app", app, "release", rel, "live", st.Live)
 		if st.Port != 0 {
-			if err := a.pointNginx(ctx, app, st.Port, func(string) {}); err != nil {
+			if err := a.pointWeb(ctx, app, st.Port, func(string) {}); err != nil {
 				a.Log.Error("recover", "app", app, "err", err)
 				continue
 			}
@@ -459,7 +459,7 @@ func (a *Agent) takeOver(ctx context.Context, s wire.AppSpec, st *appState, rel,
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 	return timed(emit, "Switch traffic", func(line func(string)) error {
-		if err := a.pointNginx(ctx, app, port, line); err != nil {
+		if err := a.pointWeb(ctx, app, port, line); err != nil {
 			stopNew()
 			return err
 		}
@@ -672,15 +672,22 @@ func waitHealthy(ctx context.Context, s wire.AppSpec, u string, port int, line f
 	}
 }
 
-// pointNginx sends the app's traffic to a port. Sites refer to the upstream by
-// name, so this one file is all a deploy has to change.
-func (a *Agent) pointNginx(ctx context.Context, app string, port int, line func(string)) error {
-	if _, err := os.Stat("/etc/nginx/conf.d"); err != nil {
-		line("Nginx isn't installed here, so only the local port changed")
-		return nil
-	}
+// pointWeb sends the app's traffic to a port. Sites refer to one small file per
+// app, so that is all a deploy has to change.
+func (a *Agent) pointWeb(ctx context.Context, app string, port int, line func(string)) error {
 	a.nginxMu.Lock()
 	defer a.nginxMu.Unlock()
+	if exists(caddyApp(app)) {
+		if err := changeCaddy(ctx, map[string]fileChange{caddyApp(app): caddyPort(port)}); err != nil {
+			return err
+		}
+		line(fmt.Sprintf("Caddy now sends traffic to port %d", port))
+		return nil
+	}
+	if c, _ := findCaddy(ctx); c != nil || !exists(nginxConf) {
+		line("No domain points here yet, so only the local port changed")
+		return nil
+	}
 	if err := changeFiles(map[string]fileChange{upstreamFile(app): {upstreamText(app, port), 0o644}}, func() error { return reloadNginx(ctx) }); err != nil {
 		return err
 	}

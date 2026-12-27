@@ -474,6 +474,9 @@ func (p *Panel) ensureStack(ctx context.Context, server string, want wire.Stack,
 	if err := p.quick(ctx, server, wire.OpStackInfo, nil, &have); err != nil {
 		return err
 	}
+	if have.Caddy && len(want.PHP) == 0 { // domains go through the Caddy that is there
+		want.Nginx = false
+	}
 	missing := want.Nginx && !have.Nginx || want.MariaDB && !have.MariaDB || want.Redis && !have.Redis
 	for _, v := range want.PHP {
 		missing = missing || !slices.Contains(have.PHP, v)

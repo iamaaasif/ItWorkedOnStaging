@@ -72,7 +72,7 @@ export interface MailStatus {
   usage: Record<string, number> | null; port25: boolean; trashed: string[] | null
 }
 export interface MailCheck { what: string; state: 'ok' | 'missing' | 'wrong' | 'unknown'; text: string; type?: string; name?: string; want?: string }
-export interface Stack { nginx: boolean; php: string[] | null; mariadb: boolean; redis: boolean }
+export interface Stack { nginx: boolean; caddy?: boolean; php: string[] | null; mariadb: boolean; redis: boolean }
 export interface OpenPort { port: number; program: string }
 export interface Security {
   firewall: boolean; sshFrom: string[] | null; web: 'all' | 'cloudflare' | 'none'; also: number[] | null; sshKeysOnly: boolean; autoUpdates: boolean; rebootAt: string

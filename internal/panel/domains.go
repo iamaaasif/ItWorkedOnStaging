@@ -307,7 +307,12 @@ func (p *Panel) applyDomain(ctx context.Context, d *Domain, out func(wire.Progre
 		return err
 	}
 	if d.DNS != "auto" {
-		out(wire.Progress{Step: "DNS", Line: "Point " + d.Host + " at the server yourself. It answers without HTTPS, because the panel gets certificates through Cloudflare DNS.", Done: true})
+		say := "It answers without HTTPS, because the panel gets certificates through Cloudflare DNS."
+		var have wire.Stack
+		if p.quick(ctx, d.ServerID, wire.OpStackInfo, nil, &have) == nil && have.Caddy && !strings.HasPrefix(d.Host, "*.") {
+			say = "Caddy on the server gets the certificate by itself once it does, unless the Caddyfile turns that off."
+		}
+		out(wire.Progress{Step: "DNS", Line: "Point " + d.Host + " at the server yourself. " + say, Done: true})
 		return nil
 	}
 	return step(out, "DNS", func(line func(string)) error { return p.pointRecord(ctx, d, line) })
