@@ -56,7 +56,11 @@ func (q DBSQL) Validate() error {
 	if err := q.Database.Validate(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(q.SQL) == "" || len(q.SQL) > MaxSQL || strings.ContainsRune(q.SQL, 0) {
+	return validSQL(q.SQL)
+}
+
+func validSQL(s string) error {
+	if strings.TrimSpace(s) == "" || len(s) > MaxSQL || strings.ContainsRune(s, 0) {
 		return errors.New("enter one SQL statement of up to 20,000 characters")
 	}
 	return nil

@@ -106,6 +106,7 @@ func (a *Agent) openDB(ctx context.Context, d wire.Database, readOnly bool, limi
 		done()
 		return fail(err)
 	}
+	done = func() { conn.Close(); db.Close(); clean() } // the pool doesn't close one that is handed out
 	for _, s := range setup {
 		if _, err := conn.ExecContext(ctx, s); err != nil {
 			done()
@@ -200,6 +201,11 @@ func dbColumns(ctx context.Context, c *sql.Conn, engine, name string) ([]wire.DB
 	return out, r.Err()
 }
 
+var (
+	pgLong    = regexp.MustCompile(`^(text|character varying|jsonb?|xml|tsvector)\b`)
+	mysqlLong = regexp.MustCompile(`^(varchar|varbinary|json|(tiny|medium|long)?(text|blob))\b`)
+)
+
 func (a *Agent) dbRows(ctx context.Context, q wire.DBRows) (*wire.DBResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTime)
 	defer cancel()
@@ -208,6 +214,10 @@ func (a *Agent) dbRows(ctx context.Context, q wire.DBRows) (*wire.DBResult, erro
 		return nil, err
 	}
 	defer done()
+	return dbPage(ctx, c, q)
+}
+
+func dbPage(ctx context.Context, c *sql.Conn, q wire.DBRows) (*wire.DBResult, error) {
 	cols, err := dbColumns(ctx, c, q.Engine, q.Table)
 	if err != nil {
 		return nil, err
@@ -222,14 +232,28 @@ func (a *Agent) dbRows(ctx context.Context, q wire.DBRows) (*wire.DBResult, erro
 		return nil, errors.New("that column isn't there any more")
 	}
 	_, _, ref := tableRef(q.Engine, q.Table)
-	text, args := "SELECT * FROM "+ref, []any{}
+	// Long values are cut in the database already, so that a page of big ones
+	// doesn't have to come over first.
+	pick := make([]string, len(cols))
+	for i, x := range cols {
+		n := quoteName(q.Engine, x.Name)
+		pick[i] = "t." + n
+		if pgLong.MatchString(x.Type) && q.Engine == "pg" {
+			pick[i] = fmt.Sprintf("left(t.%s::text, %d) AS %s", n, wire.MaxCell+1, n)
+		} else if x.Type == "bytea" && q.Engine == "pg" {
+			pick[i] = fmt.Sprintf("substring(t.%s from 1 for %d) AS %s", n, wire.MaxCell+1, n)
+		} else if q.Engine != "pg" && mysqlLong.MatchString(x.Type) {
+			pick[i] = fmt.Sprintf("LEFT(t.%s, %d) AS %s", n, wire.MaxCell+1, n)
+		}
+	}
+	text, args := "SELECT "+strings.Join(pick, ", ")+" FROM "+ref+" AS t", []any{}
 	if q.Column != "" && q.Find != "" {
 		find := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(q.Find) + "%"
 		args = append(args, find)
 		if q.Engine == "pg" {
-			text += " WHERE " + quoteName("pg", q.Column) + "::text ILIKE $1 ESCAPE '!'"
+			text += " WHERE t." + quoteName("pg", q.Column) + "::text ILIKE $1 ESCAPE '!'"
 		} else {
-			text += " WHERE CAST(" + quoteName("mysql", q.Column) + " AS CHAR) LIKE ? ESCAPE '!'"
+			text += " WHERE CAST(t." + quoteName("mysql", q.Column) + " AS CHAR) LIKE ? ESCAPE '!'"
 		}
 	}
 	var order []string
@@ -238,11 +262,11 @@ func (a *Agent) dbRows(ctx context.Context, q wire.DBRows) (*wire.DBResult, erro
 		dir = " DESC"
 	}
 	if q.Sort != "" {
-		order = append(order, quoteName(q.Engine, q.Sort)+dir)
+		order = append(order, "t."+quoteName(q.Engine, q.Sort)+dir)
 	}
 	for _, x := range cols { // the key makes pages follow each other
 		if x.Key && x.Name != q.Sort {
-			order = append(order, quoteName(q.Engine, x.Name))
+			order = append(order, "t."+quoteName(q.Engine, x.Name))
 		}
 	}
 	if len(order) > 0 {

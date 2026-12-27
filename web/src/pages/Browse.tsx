@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
-import { bytes, get, post, type AppDatabase } from '../api'
+import { bytes, get, post, useData, type AppDatabase } from '../api'
 import { Err, Loading, Panel, useAction, useShell } from '../ui'
 
 const Editor = lazy(() => import('./Editor'))
@@ -26,15 +26,44 @@ function Grid({ r, sort, onSort }: { r: Result; sort?: { by: string; desc: boole
   )
 }
 
+/** What the browser looks into. With change set, it can change it too. */
+interface Source { base: string; query: string; label: string; change?: number }
+
 /** Looks into an app's database. Reading is free; changes go through the two steps. */
-export function Browser({ db }: { db: AppDatabase }) {
-  const base = `/databases/${db.id}`
+export const Browser = ({ db }: { db: AppDatabase }) => <Tables src={{ base: `/databases/${db.id}`, query: '', label: `${db.engine === 'pg' ? 'PostgreSQL' : 'MySQL'} as ${db.user}`, change: db.id }} />
+
+interface DBServer { container: string; service: string; engine: string; version: string; databases: { name: string; bytes: number }[]; problem: string }
+
+/** Looks into the databases that run in Docker. That only reads. */
+export function DockerDatabases({ base, server, watching }: { base: string; server: string; watching: boolean }) {
+  const { data, error, reload } = useData<DBServer[]>(`${base}/db`)
+  const [at, setAt] = useState('')
+  if (!data) return <Panel title="Databases"><Loading error={error} retry={reload} /></Panel>
+  const all = data.flatMap((s) => s.databases.map((d) => ({ key: `${s.container}/${d.name}`, s, d })))
+  const on = all.find((x) => x.key === at) ?? all.find((x) => x.d.bytes > 0) ?? all[0]
+  return (
+    <>
+      <Panel title="Databases" side={<button className="btn sm" onClick={reload}>Refresh</button>}>
+        {data.map((s) => <div className="line" key={s.container} style={{ alignItems: 'center' }}>
+          <span className="grow wrap"><b>{s.service || s.container}</b><div className="mu sm">{s.engine === 'pg' ? 'PostgreSQL' : /maria/i.test(s.version) ? 'MariaDB' : 'MySQL'} {s.version.split(/[ -]/)[0]}</div>{s.problem && <div className="sm">Can't be looked at: {s.problem}</div>}</span>
+          <span className="row">{s.databases.map((d) => { const key = `${s.container}/${d.name}`; return <button key={key} className={`btn sm ${on?.key === key ? 'pri' : ''}`} aria-pressed={on?.key === key} onClick={() => setAt(key)}>{d.name} · {bytes(d.bytes)}</button> })}</span>
+        </div>)}
+        {!data.length && <div className="empty">No PostgreSQL, MySQL or MariaDB container was found here.</div>}
+        {!!data.length && <p className="mu sm pad">You can only read here{watching && `, which changes nothing on ${server}, so it works while the server is watch-only`}. A query is stopped after 10 seconds, and what you open is kept in the activity log.</p>}
+      </Panel>
+      {on && <Tables key={on.key} src={{ base: `${base}/db`, query: new URLSearchParams({ container: on.s.container, name: on.d.name }).toString(), label: `${on.d.name} in ${on.s.service || on.s.container}` }} />}
+    </>
+  )
+}
+
+function Tables({ src }: { src: Source }) {
+  const { base, query } = src
   const [tables, setTables] = useState<Table[] | null>(null)
   const [error, setError] = useState('')
   const [table, setTable] = useState('')
   const [find, setFind] = useState('')
-  const load = () => { setError(''); get<Table[]>(`${base}/tables`).then(setTables, (e) => setError(e.message)) }
-  useEffect(load, [base])
+  const load = () => { setError(''); get<Table[]>(`${base}/tables?${query}`).then(setTables, (e) => setError(e.message)) }
+  useEffect(load, [base, query])
   if (!tables) return <Panel title="Tables"><Loading error={error} retry={load} /></Panel>
   const shown = tables.filter((t) => t.name.toLowerCase().includes(find.toLowerCase()))
   return (
@@ -47,14 +76,14 @@ export function Browser({ db }: { db: AppDatabase }) {
             {!shown.length && <div className="empty">{tables.length ? 'Nothing matches.' : 'This database has no tables yet.'}</div>}
           </div>
         </Panel>
-        {table ? <Rows key={table} base={base} table={table} /> : <section className="pn empty">Pick a table to see its rows.</section>}
+        {table ? <Rows key={table} src={src} table={table} /> : <section className="pn empty">Pick a table to see its rows.</section>}
       </div>
-      <Query db={db} onChanged={load} />
+      <Query src={src} onChanged={load} />
     </>
   )
 }
 
-function Rows({ base, table }: { base: string; table: string }) {
+function Rows({ src: { base, query }, table }: { src: Source; table: string }) {
   const [q, set] = useState({ offset: 0, sort: '', desc: false, column: '', find: '' })
   const [ask, setAsk] = useState({ column: '', find: '' })
   const [r, setR] = useState<Result | null>(null)
@@ -63,9 +92,9 @@ function Rows({ base, table }: { base: string; table: string }) {
   useEffect(() => {
     let stale = false
     const p = new URLSearchParams({ table, offset: String(q.offset), sort: q.sort, desc: q.desc ? '1' : '', column: q.find ? q.column : '', find: q.find })
-    get<Result>(`${base}/rows?${p}`).then((x) => { if (!stale) { setR(x); setError('') } }, (e) => { if (!stale) setError(e.message) })
+    get<Result>(`${base}/rows?${query}&${p}`).then((x) => { if (!stale) { setR(x); setError('') } }, (e) => { if (!stale) setError(e.message) })
     return () => { stale = true }
-  }, [base, table, q])
+  }, [base, query, table, q])
   const cols = r?.schema ?? []
   return (
     <Panel title={<span className="mono wrap">{table}</span>} side={<button className="btn sm" aria-pressed={structure} onClick={() => setStructure(!structure)}>{structure ? 'Rows' : 'Structure'}</button>}>
@@ -83,22 +112,22 @@ function Rows({ base, table }: { base: string; table: string }) {
   )
 }
 
-function Query({ db, onChanged }: { db: AppDatabase; onChanged: () => void }) {
+function Query({ src, onChanged }: { src: Source; onChanged: () => void }) {
   const { destroy } = useShell()
   const [sql, setSQL] = useState('SELECT ')
   const [r, setR] = useState<Result | null>(null)
   const act = useAction()
   return (
-    <Panel title="SQL" side={<span className="mu sm">{db.engine === 'pg' ? 'PostgreSQL' : 'MySQL'} as {db.user}, one statement at a time</span>}>
+    <Panel title="SQL" side={<span className="mu sm">{src.label}, one statement at a time</span>}>
       <Suspense fallback={<Loading error="" />}><Editor path="query.sql" text={sql} onChange={setSQL} short /></Suspense>
       <div className="pad col">
-        <div className="row"><button className="btn pri" disabled={act.busy || !sql.trim()} onClick={() => act.run(async () => { setR(null); setR(await post<Result>(`${base(db)}/query`, { sql })) })}>{act.busy ? 'Running…' : 'Run (read only)'}</button>
-          <button className="btn dan" disabled={!sql.trim()} onClick={() => destroy('database.sql', `${db.id}:${sql}`, onChanged)}>Run as a change…</button>
-          <span className="mu sm">A change is confirmed in two steps and backed up first. DROP, TRUNCATE, DELETE and UPDATE show how many rows they hit, and don't run on a protected app.</span></div>
+        <div className="row"><button className="btn pri" disabled={act.busy || !sql.trim()} onClick={() => act.run(async () => { setR(null); setR(await post<Result>(`${src.base}/query?${src.query}`, { sql })) })}>{act.busy ? 'Running…' : 'Run (read only)'}</button>
+          {src.change ? <><button className="btn dan" disabled={!sql.trim()} onClick={() => destroy('database.sql', `${src.change}:${sql}`, onChanged)}>Run as a change…</button>
+            <span className="mu sm">A change is confirmed in two steps and backed up first. DROP, TRUNCATE, DELETE and UPDATE show how many rows they hit, and don't run on a protected app.</span></>
+            : <span className="mu sm">SELECT, WITH, SHOW and EXPLAIN work here. SQL that changes a database in Docker isn't possible in the panel.</span>}</div>
         <Err text={act.error} />
       </div>
       {r && <><Grid r={r} /><p className="mu sm pad" style={{ paddingBlock: 10 }}>{r.rows?.length ?? 0} rows in {r.ms} ms{r.more && '. Only the first part is shown, so add a LIMIT or narrow it down'}.</p></>}
     </Panel>
   )
 }
-const base = (db: AppDatabase) => `/databases/${db.id}`
