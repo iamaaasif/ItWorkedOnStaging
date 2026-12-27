@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, get, post, useData, type Env, type Job } from '../api'
 import { Err, Field, Loading, Modal, Panel, revealWithCode, useAction, useShell } from '../ui'
+import { EnvBackup } from './EnvBackup'
 
 interface Var { key: string; value: string; secret: boolean; shared: boolean; by: string; updated: number }
 interface Row { id: number; key: string; value: string; secret: boolean; was: Var | null; touched: boolean; gone: boolean }
@@ -26,7 +27,7 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
   const { data, error, reload } = useData<{ vars: Var[]; shared: Var[] }>(`/env?${q}`)
   const [rows, setRows] = useState<Row[]>([])
   const [shown, setShown] = useState<Record<string, string> | null>(null)
-  const [open, setOpen] = useState<'' | 'code' | 'import' | 'history'>('')
+  const [open, setOpen] = useState<'' | 'code' | 'import' | 'history' | 'backup'>('')
   const [apply, setApply] = useState(true)
   const act = useAction()
   const hide = useRef(0)
@@ -74,6 +75,7 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
     <Panel title={title} side={<>
       <button className="btn sm" onClick={() => setOpen('history')}>History</button>
       <button className="btn sm" onClick={() => setOpen('import')}>Import .env</button>
+      <button className="btn sm" onClick={() => setOpen('backup')}>Back up</button>
       {rows.some((r) => r.was?.secret) && <button className="btn sm" onClick={() => {
         if (shown) return setShown(null)
         reveal('').catch((e) => (e instanceof ApiError && e.status === 403 ? setOpen('code') : toast(e.message, true)))
@@ -115,6 +117,7 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
           </div>
         </div>
       </>}
+      {open === 'backup' && <EnvBackup place={scope} onClose={() => setOpen('')} onDone={reload} />}
       {open === 'code' && <Code onClose={() => setOpen('')} submit={reveal} />}
       {open === 'import' && <Import onClose={() => setOpen('')} submit={bring} />}
       {open === 'history' && <History q={q} apply={apply} onClose={() => setOpen('')} onDone={() => { setOpen(''); reload() }} />}

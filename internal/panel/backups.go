@@ -446,6 +446,7 @@ type Point struct {
 	Bytes    int64  `json:"bytes"`
 	Added    int64  `json:"added"`
 	Detail   detail `json:"detail"`
+	Env      bool   `json:"env"` // the app's env vars are kept with it
 	folder   string
 }
 
@@ -469,11 +470,11 @@ type pointDB struct {
 func (p *Panel) points(ctx context.Context, where string, args ...any) ([]Point, error) {
 	return rows(ctx, p.db, func(r *sql.Rows, v *Point) error {
 		var d string
-		if err := r.Scan(&v.ID, &v.StoreID, &v.Store, &v.Snapshot, &v.Kind, &v.AppID, &v.ServerID, &v.folder, &v.Name, &d, &v.Why, &v.At, &v.Bytes, &v.Added); err != nil {
+		if err := r.Scan(&v.ID, &v.StoreID, &v.Store, &v.Snapshot, &v.Kind, &v.AppID, &v.ServerID, &v.folder, &v.Name, &d, &v.Why, &v.At, &v.Bytes, &v.Added, &v.Env); err != nil {
 			return err
 		}
 		return json.Unmarshal([]byte(d), &v.Detail)
-	}, `SELECT s.id,s.store_id,t.name,s.snapshot,s.kind,s.app_id,s.server_id,s.folder,s.name,s.detail,s.why,s.at,s.bytes,s.added
+	}, `SELECT s.id,s.store_id,t.name,s.snapshot,s.kind,s.app_id,s.server_id,s.folder,s.name,s.detail,s.why,s.at,s.bytes,s.added,s.env IS NOT NULL
 		FROM snapshots s JOIN stores t ON t.id=s.store_id WHERE `+where+` ORDER BY s.at DESC, s.id DESC LIMIT 1000`, args...)
 }
 
@@ -542,6 +543,7 @@ func (p *Panel) backup(ctx context.Context, kind string, app int64, server strin
 	}
 	var res wire.BackupResult
 	var d detail
+	var env any // []byte, or nothing
 	folder, name := "panel", "This panel"
 	switch kind {
 	case "app":
@@ -555,6 +557,9 @@ func (p *Panel) backup(ctx context.Context, kind string, app int64, server strin
 			return err
 		}
 		defer done()
+		if env, err = p.sealPointEnv(ctx, a); err != nil {
+			return err
+		}
 		dbs, err := p.databases(ctx, a.ID)
 		if err != nil {
 			return err
@@ -624,8 +629,8 @@ func (p *Panel) backup(ctx context.Context, kind string, app int64, server strin
 		}
 	}
 	b, _ := json.Marshal(d)
-	if _, err := p.db.Exec("INSERT INTO snapshots(store_id,snapshot,kind,app_id,server_id,folder,name,detail,why,at,bytes,added) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-		st.ID, res.New.ID, kind, app, server, folder, name, string(b), why, now(), res.New.Bytes, res.New.Added); err != nil {
+	if _, err := p.db.Exec("INSERT INTO snapshots(store_id,snapshot,kind,app_id,server_id,folder,name,detail,why,at,bytes,added,env) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		st.ID, res.New.ID, kind, app, server, folder, name, string(b), why, now(), res.New.Bytes, res.New.Added, env); err != nil {
 		return err
 	}
 	if len(res.Left) > 0 {
@@ -735,24 +740,28 @@ func (p *Panel) handleBackupCopy(w http.ResponseWriter, r *http.Request, s *sess
 			if err := p.prepare(ctx, a, out); err != nil {
 				return err
 			}
-			// The copy starts with the original's own env vars, if that still exists.
-			if pt.AppID != 0 {
+			// The copy starts with the env vars of the backup. An older backup has
+			// none, so then with the original's own, if that still exists.
+			own, err := p.pointEnv(ctx, pt)
+			if err != nil {
+				return err
+			}
+			if own == nil && pt.AppID != 0 {
 				if from, err := p.app(ctx, pt.AppID); err == nil {
-					own, _, err := p.readVars(ctx, p.db, from.scope())
-					if err != nil {
-						return err
-					}
-					if _, err := p.editEnv(ctx, s.Name, ip, a.scope(), false, "env.save", func(m map[string]storedVar) error {
-						for k, v := range own {
-							if !slices.Contains(dbKeys, k) {
-								m[k] = v
-							}
-						}
-						return nil
-					}); err != nil {
+					if own, _, err = p.readVars(ctx, p.db, from.scope()); err != nil {
 						return err
 					}
 				}
+			}
+			if _, err := p.editEnv(ctx, s.Name, ip, a.scope(), false, "env.save", func(m map[string]storedVar) error {
+				for k, v := range own {
+					if !slices.Contains(dbKeys, k) {
+						m[k] = v
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
 			}
 			for _, d := range pt.Detail.DBs {
 				cluster := d.Cluster
@@ -845,7 +854,7 @@ func previewBackupRestore(p *Panel, ctx context.Context, target string) (*Previe
 	if data && len(pt.Detail.DBs) > 0 {
 		pv.Goes = append(pv.Goes, "Everything in its database since then: "+pt.Detail.DBs[0].Name)
 	}
-	pv.Notes = []string{"A fresh backup is made first; if that fails, nothing changes.", "The site can be down for a moment while the database loads.", "Env vars stay as they are now."}
+	pv.Notes = []string{"A fresh backup is made first; if that fails, nothing changes.", "The site can be down for a moment while the database loads.", "Env vars stay as they are now. They can be restored on their own."}
 	return pv, nil
 }
 

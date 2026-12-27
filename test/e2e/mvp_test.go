@@ -606,6 +606,19 @@ func TestMVP(t *testing.T) {
 	if n := len(backups(blog)); n != 1 {
 		t.Fatalf("%d backups after deleting one", n)
 	}
+	setGreeting := func(v string) {
+		e.ok("PUT", "/api/env", map[string]any{"app": made["id"], "set": []map[string]any{{"key": "GREETING", "value": v}}})
+	}
+	setGreeting("then")
+	e.mustJob(e.ok("POST", "/api/backups/run", map[string]any{"kind": "app", "appId": made["id"], "storeId": storeID}))
+	withEnv := num(backups(blog)[0].(map[string]any)["id"])
+	setGreeting("now")
+	if j := e.confirm("env.restore", "backup:"+withEnv)["job"]; j != nil {
+		e.mustJob(j)
+	}
+	if _, b := e.req("GET", "/api/env?app="+blog, nil); !strings.Contains(string(b), `"then"`) {
+		t.Fatalf("env vars of the backup: %s", b)
+	}
 	eventually(t, "the panel's own backup", func() bool {
 		for _, x := range e.ok("GET", "/api/backups", nil)["points"].([]any) {
 			if x.(map[string]any)["kind"] == "panel" {

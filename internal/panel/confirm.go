@@ -74,6 +74,7 @@ func init() {
 		"server.reboot":    {previewReboot, runReboot},
 		"store.remove":     {previewStoreRemove, runStoreRemove},
 		"app.unprotect":    {previewAppUnprotect, runAppUnprotect},
+		"env.restore":      {previewEnvRestore, runEnvRestore},
 		"file.delete":      {previewFileDelete, runFileDelete},
 		"product.delete":   {previewProductDelete, runProductDelete},
 		"server.remove":    {previewServerRemove, runServerRemove},

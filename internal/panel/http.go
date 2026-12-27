@@ -243,6 +243,8 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("GET /api/env/reveal", p.handleEnvReveal)
 	auth("GET /api/env/history", p.handleEnvHistory)
 	auth("POST /api/env/rollback", p.handleEnvRollback)
+	auth("POST /api/env/export", p.handleEnvExport)
+	auth("POST /api/env/open", p.handleEnvOpen)
 
 	auth("GET /api/apps", p.handleApps)
 	auth("POST /api/apps", p.handleAppAdd)
