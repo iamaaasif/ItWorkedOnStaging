@@ -14,7 +14,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Mail:** domains, mailboxes, aliases, size limits, outgoing queue and live log, with Postfix, Dovecot and Rspamd. Checks MX, SPF, DKIM, DMARC, reverse name, port 25 and blocklists, and writes the records to Cloudflare. Or only sending through a provider.
 - **Break-in protection:** fail2ban for SSH, website and WordPress logins, scanners and mail, with a list of blocked addresses, blocking and unblocking.
 - **Products:** group apps, App Platform apps and database clusters, with production and staging.
-- **Env vars:** grouped by product, with production and staging kept apart. Shared and per-app values, encrypted secrets, `.env` import, history and undo.
+- **Env vars:** grouped by product, with production and staging kept apart. Shared and per-app values, encrypted secrets, `.env` import, history and undo. Backed up with every app backup and as an encrypted file to download, and restored on their own from either. See [below](#backing-up-env-vars).
 - **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
 - **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps show their size and health, can be deployed, restarted and rolled back, with live logs and a console, and are never deleted. Clusters show which apps use them and the backups DigitalOcean keeps.
 - **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
@@ -40,6 +40,21 @@ The agent looks around before it does anything. If it finds websites, a control 
 | fail2ban | Yes | Yes; rules set up by hand stay | Shown |
 | Websites, SSL and mailboxes in CyberPanel, through its API | | Once connected | Once connected |
 | Deploying, editing or backing up the sites that were there before | | No, they are only listed | No |
+
+### Backing up env vars
+
+| | Covered by |
+| --- | --- |
+| A wrong change | **History** on the Env vars tab, or **Earlier versions** for a Docker app |
+| Going back to an app's settings of a certain day | Every backup of an app keeps its env vars from then. Under Backups, **Env vars only** puts them back. For a Docker app `.env` is part of the backup |
+| Losing the panel | The panel's daily backup of itself holds all env vars |
+| A copy you keep yourself, or take to another panel | **Back up** on the Env vars tab: one encrypted file (AES-256, key from your passphrase through Argon2id), after a 2FA code |
+
+- A restore first shows which names change, then asks for the app's name and a 2FA code. It never shows values.
+- If the panel looks after the app's database, the database login stays as it is. `PORT`, `HOST` and the version of a Docker app stay too.
+- Shared env vars of a product have a file of their own. They aren't in the backups of its apps.
+- On a watch-only server a Docker app's env vars can be downloaded, with the same 2FA code that shows them. Restoring needs changes to be allowed.
+- Without its passphrase a file can't be opened, by the panel either.
 
 ### Servers with Caddy
 

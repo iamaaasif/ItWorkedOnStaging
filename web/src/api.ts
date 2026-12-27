@@ -57,7 +57,7 @@ export interface Plan {
   keep: Keep; paused: boolean; next: number; last: number; lastOk: number; error: string
 }
 export interface Point {
-  id: number; storeId: number; store: string; kind: 'app' | 'docker' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number
+  id: number; storeId: number; store: string; kind: 'app' | 'docker' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number; env: boolean
   detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[]; docker?: { version: string; volumes: { name: string }[] | null; dbs: { service: string; names: string[] }[] | null } }
 }
 export interface Backups { stores: Store[]; plans: Plan[]; points: Point[] }

@@ -53,6 +53,7 @@ type Panel struct {
 	jobStop map[int64]context.CancelFunc
 	jobDone map[int64]chan struct{}
 	turns   sync.Map // server id -> chan struct{}, so one server makes one backup at a time
+	staged  sync.Map // id -> *stagedEnv, opened env var backups that wait for a confirmation
 
 	setupToken string
 	setupTOTP  []byte

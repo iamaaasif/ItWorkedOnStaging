@@ -24,6 +24,22 @@ func TestDotenvKeepsTheRest(t *testing.T) {
 	}
 }
 
+func TestKeepVersion(t *testing.T) {
+	for _, c := range [][3]string{
+		{"# n\nTAG=1\nA=1\n", "TAG=2\nA=2\n", "# n\nTAG=2\nA=1\n"},
+		{"TAG='2' # same\n", "TAG=2\n", "TAG='2' # same\n"},
+		{"A=1\n", "TAG=2\n", "A=1\nTAG=2\n"},
+		{"A=1\nTAG=1\n", "A=2\n", "A=1\n"},
+	} {
+		if got := keepVersion(c[0], c[1], "TAG"); got != c[2] {
+			t.Errorf("%q over %q gave %q", c[0], c[1], got)
+		}
+	}
+	if got := keepVersion("TAG=1\n", "TAG=2\n", ""); got != "TAG=1\n" {
+		t.Error(got)
+	}
+}
+
 func TestMissingRoles(t *testing.T) {
 	got := missingRoles("SET x;\nCREATE ROLE shop;\nALTER ROLE shop WITH SUPERUSER;\nCREATE ROLE \"my app\";\nALTER ROLE \"my app\" WITH LOGIN;\nGRANT a TO b;\n", []string{"shop"})
 	if got != "SET x;\nCREATE ROLE \"my app\";\nALTER ROLE \"my app\" WITH LOGIN;\n" {

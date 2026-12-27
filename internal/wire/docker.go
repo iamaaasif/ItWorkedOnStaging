@@ -187,6 +187,7 @@ const DockerBefore = -1
 
 type DockerEnv struct {
 	Vars  []EnvVar `json:"vars"`
+	Text  string   `json:"text"` // the whole file
 	Sum   string   `json:"sum"`
 	Saves []int64  `json:"saves"` // earlier versions kept
 }
@@ -197,6 +198,7 @@ type DockerEnvSave struct {
 	Unset []string   `json:"unset"`
 	IfSum string     `json:"ifSum"`
 	Undo  int64      `json:"undo,omitempty"` // put this earlier version back instead
+	Text  string     `json:"text,omitempty"` // or this file. Set and Unset say the same for older agents
 	Apply bool       `json:"apply"`
 }
 

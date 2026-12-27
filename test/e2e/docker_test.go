@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +59,20 @@ func TestDocker(t *testing.T) {
 	e.refused("PUT", shop+"/env", map[string]any{"ifSum": env["sum"], "set": []any{map[string]string{"key": "A", "value": "b"}}}, "watch-only")
 	e.refused("POST", base+"-install", nil, "watch-only")
 	e.refused("POST", "/api/confirm", map[string]string{"kind": "docker.stop", "target": sid + ":shop:"}, "watch-only")
+	// A copy of the env vars is allowed, for the same code that shows them.
+	place := func(more map[string]any) map[string]any {
+		m := map[string]any{"server": sid, "project": "shop", "pass": "correct horse battery"}
+		maps.Copy(m, more)
+		return m
+	}
+	original := sh("cat /opt/shop/.env")
+	e.refused("POST", "/api/env/export", place(nil), "code")
+	saved := e.ok("POST", "/api/env/export", place(map[string]any{"code": e.code()}))
+	if b, _ := json.Marshal(saved); strings.Contains(string(b), "it-is-secret") {
+		t.Fatal("the file shows a value")
+	}
+	opened := e.ok("POST", "/api/env/open", place(map[string]any{"file": saved}))
+	e.refused("POST", "/api/confirm", map[string]any{"kind": "env.restore", "target": opened["target"]}, "watch-only")
 	e.confirm("server.manage", sid)
 	eventually(t, "managing", func() bool { return mode() == "manage" })
 
@@ -90,6 +106,14 @@ func TestDocker(t *testing.T) {
 	}
 
 	// --- env vars: hidden, and a changed one reaches the app
+	env = e.ok("GET", shop+"/env", nil)
+	e.mustJob(e.ok("PUT", shop+"/env", map[string]any{"ifSum": env["sum"], "apply": true, "set": []any{map[string]string{"key": "GREETING", "value": "from the panel"}}}))
+	sh("grep -q 'from the panel' /opt/shop/.env")
+	opened = e.ok("POST", "/api/env/open", place(map[string]any{"file": saved}))
+	e.mustJob(e.confirm("env.restore", opened["target"].(string))["job"])
+	if now := sh("cat /opt/shop/.env"); now != original {
+		t.Fatalf("the .env from the backup differs:\n%s\n---\n%s", now, original)
+	}
 	env = e.ok("GET", shop+"/env", nil)
 	e.mustJob(e.ok("PUT", shop+"/env", map[string]any{"ifSum": env["sum"], "apply": true, "set": []any{map[string]string{"key": "GREETING", "value": "from the panel"}}}))
 	if !strings.Contains(live(), "from the panel") {

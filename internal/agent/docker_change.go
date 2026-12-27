@@ -522,7 +522,7 @@ func (a *Agent) dockerEnv(ctx context.Context, r wire.DockerRef) (*wire.DockerEn
 	}
 	text := readFile(r.EnvFile())
 	vars, _ := parseDotenv(text)
-	return &wire.DockerEnv{Vars: vars, Sum: sum([]byte(text)), Saves: a.envSaves(r.Project)}, nil
+	return &wire.DockerEnv{Vars: vars, Text: text, Sum: sum([]byte(text)), Saves: a.envSaves(r.Project)}, nil
 }
 
 var errChanged = errors.New("the file was changed on the server in the meantime; load it again first")
@@ -550,6 +550,11 @@ func (a *Agent) dockerEnvSave(ctx context.Context, r wire.DockerEnvSave, emit fu
 			return errors.New("that earlier version isn't kept any more")
 		}
 		text = string(b)
+	} else if r.Text != "" {
+		text = r.Text
+	}
+	if r.Undo != 0 || r.Text != "" {
+		text = keepVersion(text, old, s.VersionVar)
 	}
 	if text == old {
 		return nil
@@ -565,6 +570,25 @@ func (a *Agent) dockerEnvSave(ctx context.Context, r wire.DockerEnvSave, emit fu
 		return err
 	}
 	return a.applyOrUndo(ctx, s, s.EnvFile(), old, vars, was, emit)
+}
+
+// keepVersion makes an earlier .env name the version that runs now. Only a
+// deploy changes that one.
+func keepVersion(text, old, name string) string {
+	if name == "" {
+		return text
+	}
+	then, thenAt := parseDotenv(text)
+	now, nowAt := parseDotenv(old)
+	i, was := thenAt[name]
+	j, is := nowAt[name]
+	switch {
+	case !is && was:
+		return editDotenv(text, nil, []string{name})
+	case is && (!was || then[i].Value != now[j].Value):
+		return editDotenv(text, []wire.EnvVar{now[j]}, nil)
+	}
+	return text
 }
 
 // changeFile replaces .env or the compose file, keeps the old one, and makes

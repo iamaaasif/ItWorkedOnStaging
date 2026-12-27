@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
 import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useShell } from '../ui'
 import { BackupsPage } from './Backups'
+import { EnvBackup } from './EnvBackup'
 import { parseEnv } from './EnvEditor'
 
 const at = (n: number) => new Date(n * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
@@ -97,7 +98,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       </>}
       {tab === 'logs' && <Panel title="Logs" side={<select className="inp" aria-label="Container" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">All containers</option>{info.containers.map((c) => <option key={c.id} value={c.service || c.name}>{c.service || c.name}</option>)}</select>}>
         <LiveLog key={target} url={`/api${base}/logs?target=${encodeURIComponent(target)}`} /></Panel>}
-      {tab === 'env' && <EnvFile base={base} watching={watching} />}
+      {tab === 'env' && <EnvFile base={base} server={sid} project={project} watching={watching} />}
       {tab === 'file' && <ComposeFile base={base} watching={watching} />}
       {tab === 'settings' && (info.problem && !app ? <div className="empty">The compose file has to work first.</div> : <Settings key={JSON.stringify(app)} base={base} info={info} app={app} onSaved={reload} />)}
       {tab === 'backups' && <>
@@ -184,12 +185,12 @@ function Settings({ base, info, app, onSaved }: { base: string; info: DockerInfo
 interface Line { id: number; key: string; value: string; old: boolean; touched: boolean; gone: boolean }
 let nextId = 1
 
-function EnvFile({ base, watching }: { base: string; watching: boolean }) {
+function EnvFile({ base, server, project, watching }: { base: string; server: string; project: string; watching: boolean }) {
   const { toast, watch } = useShell()
   const { data, error, reload } = useData<{ keys: string[]; sum: string; saves: number[] }>(`${base}/env`, ['job'])
   const [rows, setRows] = useState<Line[]>([])
   const [shown, setShown] = useState<Record<string, string> | null>(null)
-  const [open, setOpen] = useState<'' | 'code' | 'import' | 'history'>('')
+  const [open, setOpen] = useState<'' | 'code' | 'import' | 'history' | 'backup'>('')
   const [text, setText] = useState('')
   const [code, setCode] = useState('')
   const [apply, setApply] = useState(true)
@@ -227,6 +228,7 @@ function EnvFile({ base, watching }: { base: string; watching: boolean }) {
     <Panel title="Env vars" side={<>
       {data.saves.length > 0 && <button className="btn sm" onClick={() => setOpen('history')}>Earlier versions</button>}
       <button className="btn sm" onClick={() => setOpen('import')}>Import .env</button>
+      <button className="btn sm" onClick={() => setOpen('backup')}>Back up</button>
       {data.keys.length > 0 && <button className="btn sm" onClick={() => {
         if (shown) return setShown(null)
         reveal('').catch((e) => (e instanceof ApiError && e.status === 403 ? setOpen('code') : toast(e.message, true)))
@@ -252,6 +254,7 @@ function EnvFile({ base, watching }: { base: string; watching: boolean }) {
           <div className="row"><label className="check"><input type="checkbox" checked={apply} onChange={(e) => setApply(e.target.checked)} />Restart what uses it now</label><button className="btn pri" disabled={watching || act.busy || !changed.length} onClick={save}>{changed.length ? `Save ${changed.length} ${changed.length === 1 ? 'change' : 'changes'}` : 'Save'}</button></div></div>
         <span className="mu sm">The app can be off for a few seconds. If it doesn't come up, the file is put back as it was.</span>
       </div>
+      {open === 'backup' && <EnvBackup place={{ server, project }} readOnly={watching} onClose={() => setOpen('')} onDone={reload} />}
       {open === 'code' && <Modal title="Show values" onClose={() => setOpen('')}><form className="col" onSubmit={(e) => { e.preventDefault(); act.run(() => reveal(code)) }}><span className="mu">They stay visible for 5 minutes. This is written to the audit log.</span><Code2FA value={code} set={setCode} /><Err text={act.error} /><div><button className="btn pri" disabled={act.busy}>Show</button></div></form></Modal>}
       {open === 'import' && <Modal title="Import .env" onClose={() => setOpen('')}><Field label="Paste the file" hint="Existing names are replaced. Nothing is saved until you check the list and press Save."><textarea className="inp" rows={12} spellCheck={false} autoFocus value={text} onChange={(e) => setText(e.target.value)} /></Field><div><button className="btn pri" disabled={!text.trim()} onClick={bring}>Read it</button></div></Modal>}
       {open === 'history' && <Modal title="Earlier versions of .env" onClose={() => setOpen('')}><span className="mu">Kept on the server before each change made here. Who changed which names is on the <Link href="/activity">Activity</Link> page.</span><Err text={act.error} />{data.saves.map((n) => <div key={n} className="row between"><span>As it was until {at(n)}</span><button className="btn sm" disabled={watching || act.busy} onClick={() => act.run(async () => { await send({ undo: n }); setOpen('') })}>Put back</button></div>)}</Modal>}
