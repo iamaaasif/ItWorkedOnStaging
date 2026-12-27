@@ -517,6 +517,65 @@ func TestDockerRetryFailedRollback(t *testing.T) {
 	}
 }
 
+// The record of a failed way back must not undo what somebody did since.
+func TestDockerForgetsRecovery(t *testing.T) {
+	b := newDockerBox(t)
+	var s wire.DockerSpec
+	var mark string
+	const hand = "sed -i /SETUP_CODE/d /opt/shop/.env; cd /opt/shop && SHOP_REGISTRY=127.0.0.1:5000/shop SHOP_TAG=1.1 docker compose "
+	fail := func() {
+		t.Helper()
+		b.freshShop("1.0")
+		s = b.shopSpec()
+		mark = b.a.markFile(s.Project)
+		b.sh(`cd /opt/shop && echo SETUP_CODE=3 >> .env && sed -i 's|^volumes:$|  setup:\n    image: ${SHOP_REGISTRY}/shop-api:${SHOP_TAG}\n    entrypoint: ["sh", "-c", "exit $${SETUP_CODE:-0}"]\n    env_file: .env\nvolumes:|' compose.yml`)
+		b.refused(wire.OpDockerDeploy, wire.DockerDeploy{Spec: s, Version: "1.1"}, "Going back didn't work either")
+		if !exists(mark) {
+			t.Fatal("no recovery record")
+		}
+	}
+	const up = "docker ps -q --filter label=com.docker.compose.project=shop | wc -l"
+
+	// Repaired in the panel.
+	fail()
+	var e wire.DockerEnv
+	b.must(wire.OpDockerEnv, s.DockerRef, &e)
+	b.must(wire.OpDockerEnvSave, wire.DockerEnvSave{Spec: s, IfSum: e.Sum, Apply: true, Unset: []string{"SETUP_CODE"}}, nil)
+	if exists(mark) {
+		t.Fatal("the record outlived the repair")
+	}
+
+	// Stopped in the panel without a repair.
+	fail()
+	b.must(wire.OpDockerAction, wire.DockerAction{DockerRef: s.DockerRef, Action: "stop"}, nil)
+	b.a.recoverDocker(context.Background())
+	if n := b.sh(up); n != "0" {
+		t.Fatal("a stopped app was started")
+	}
+
+	// Stopped by hand.
+	fail()
+	b.sh(hand + "stop -t 1")
+	b.a.recoverDocker(context.Background())
+	if n := b.sh(up); n != "0" {
+		t.Fatal("an app stopped by hand was started")
+	}
+
+	// The version that failed put live by hand, and a worker down later.
+	fail()
+	b.sh(hand + "up -d")
+	b.shopIs("1.1")
+	b.sh("docker stop -t 1 shop-worker-1")
+	b.a.recoverDocker(context.Background())
+	b.shopIs("1.1")
+	b.sh("docker start shop-worker-1")
+	b.a.recoverDocker(context.Background())
+	b.shopIs("1.1")
+	if exists(mark) {
+		t.Fatal("a healthy release left a record")
+	}
+}
+
 // One newer API container does not prove that the whole app was replaced.
 func TestDockerPartialManualRecovery(t *testing.T) {
 	b := newDockerBox(t)
