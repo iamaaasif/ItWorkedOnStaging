@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ago, api, get, post, useData, type Audit, type DO, type Job, type Zones } from '../api'
 import { Check, Code2FA, Err, Field, Loading, Panel, Tone, jobTone, useAction, useShell } from '../ui'
 import { Activity } from './Overview'
+import { TeamPanel } from './Team'
 
 export function ActivityPage() {
   const { watch, attempt } = useShell()
@@ -36,6 +37,7 @@ export function Settings() {
   return (
     <>
       <h1>Settings</h1>
+      {user.role === 'owner' && <TeamPanel />}
       <Panel title="DigitalOcean" side={<Tone level={data.connected ? (data.error ? 'wa' : 'ok') : ''}>{data.connected ? 'Connected' : 'Not connected'}</Tone>}>
         <form className="pad col" style={{ maxWidth: 620 }} onSubmit={(e) => { e.preventDefault(); save(f.token) }}>
           {data.error && <div className="note wa">{data.error}</div>}

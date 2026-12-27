@@ -77,6 +77,7 @@ func init() {
 		"env.restore":      {previewEnvRestore, runEnvRestore},
 		"file.delete":      {previewFileDelete, runFileDelete},
 		"product.delete":   {previewProductDelete, runProductDelete},
+		"team.remove":      {previewTeamRemove, runTeamRemove},
 		"server.remove":    {previewServerRemove, runServerRemove},
 		"server.unprotect": {previewServerUnprotect, runServerUnprotect},
 	}
@@ -93,6 +94,9 @@ func (p *Panel) handlePreview(w http.ResponseWriter, r *http.Request, s *session
 	}
 	if !s.canDestroy() {
 		return userErr(http.StatusForbidden, "Only owners and admins can do this.")
+	}
+	if err := ownersOnly(s, in.Kind); err != nil {
+		return err
 	}
 	pv, err := d.preview(p, r.Context(), in.Target)
 	if err != nil {
@@ -126,6 +130,9 @@ func (p *Panel) handleConfirm(w http.ResponseWriter, r *http.Request, s *session
 		return userErr(http.StatusConflict, "This confirmation has expired. Start again.")
 	}
 	if err != nil {
+		return err
+	}
+	if err := ownersOnly(s, kind); err != nil {
 		return err
 	}
 	var pv Preview
@@ -163,6 +170,14 @@ func (p *Panel) handleConfirm(w http.ResponseWriter, r *http.Request, s *session
 		return err
 	}
 	return reply(w, map[string]any{"job": job})
+}
+
+// ownersOnly keeps admins from changing the team.
+func ownersOnly(s *session, kind string) error {
+	if strings.HasPrefix(kind, "team.") {
+		return s.atLeast("owner")
+	}
+	return nil
 }
 
 func (p *Panel) targetApp(ctx context.Context, target string) (*App, error) {

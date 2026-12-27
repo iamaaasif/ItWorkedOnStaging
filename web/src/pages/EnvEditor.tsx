@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, get, post, useData, type Env, type Job } from '../api'
-import { Err, Field, Loading, Modal, Panel, revealWithCode, useAction, useShell } from '../ui'
+import { Err, Field, Loading, Modal, Panel, revealWithCode, useAction, useAdmin, useShell } from '../ui'
 import { EnvBackup } from './EnvBackup'
 
 interface Var { key: string; value: string; secret: boolean; shared: boolean; by: string; updated: number }
@@ -23,6 +23,7 @@ export function parseEnv(text: string) {
 
 export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint: string; scope: Scope; hasLive?: boolean }) {
   const { toast, watch } = useShell()
+  const admin = useAdmin()
   const q = `product=${scope.product}&app=${scope.app}&env=${scope.env}`
   const { data, error, reload } = useData<{ vars: Var[]; shared: Var[] }>(`/env?${q}`)
   const [rows, setRows] = useState<Row[]>([])
@@ -72,7 +73,7 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
   }
   const own = new Set(rows.filter((r) => !r.gone).map((r) => r.key))
   return (
-    <Panel title={title} side={<>
+    <Panel title={title} side={admin && <>
       <button className="btn sm" onClick={() => setOpen('history')}>History</button>
       <button className="btn sm" onClick={() => setOpen('import')}>Import .env</button>
       <button className="btn sm" onClick={() => setOpen('backup')}>Back up</button>
@@ -95,18 +96,18 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
                 <tr key={r.id} style={r.gone ? { opacity: 0.5 } : undefined}>
                   <td>{r.was ? <span className="mono wrap" style={r.gone ? { textDecoration: 'line-through' } : undefined}>{r.key}</span>
                     : <input className="inp mono" aria-label="Name" placeholder="NAME" value={r.key} spellCheck={false} onChange={(e) => { const key = e.target.value.trim(); patch(r.id, { key, secret: r.touched ? r.secret : secretish.test(key) }) }} />}</td>
-                  <td><textarea className="inp value" rows={Math.min(8, (locked ? shown?.[r.key] ?? '' : r.value).split('\n').length)} aria-label={`Value of ${r.key || 'the new variable'}`} spellCheck={false} autoComplete="off" disabled={r.gone}
+                  <td><textarea className="inp value" rows={Math.min(8, (locked ? shown?.[r.key] ?? '' : r.value).split('\n').length)} aria-label={`Value of ${r.key || 'the new variable'}`} spellCheck={false} autoComplete="off" disabled={r.gone || !admin}
                     value={locked ? shown?.[r.key] ?? '' : r.value} placeholder={locked ? '•••••••••••• (type to replace)' : ''}
                     onChange={(e) => patch(r.id, { value: e.target.value, touched: true })} /></td>
-                  <td><input type="checkbox" aria-label={`${r.key || 'New variable'} is a secret`} checked={r.secret} disabled={locked || r.gone} onChange={(e) => patch(r.id, { secret: e.target.checked, touched: true })} /></td>
-                  <td className="end"><button className="btn sm" onClick={() => (r.was ? patch(r.id, { gone: !r.gone }) : setRows((x) => x.filter((y) => y.id !== r.id)))}>{r.gone ? 'Keep' : 'Remove'}</button></td>
+                  <td><input type="checkbox" aria-label={`${r.key || 'New variable'} is a secret`} checked={r.secret} disabled={locked || r.gone || !admin} onChange={(e) => patch(r.id, { secret: e.target.checked, touched: true })} /></td>
+                  <td className="end"><button className="btn sm" disabled={!admin} onClick={() => (r.was ? patch(r.id, { gone: !r.gone }) : setRows((x) => x.filter((y) => y.id !== r.id)))}>{r.gone ? 'Keep' : 'Remove'}</button></td>
                 </tr>
               )
             })}
             {!rows.length && !data.shared.length && <tr><td colSpan={4} className="mu">Nothing set yet.</td></tr>}
           </tbody>
         </table></div>
-        <div className="pad col" style={{ borderTop: '1px solid var(--bd)' }}>
+        {admin && <div className="pad col" style={{ borderTop: '1px solid var(--bd)' }}>
           <Err text={act.error} />
           <div className="row between">
             <button className="btn" onClick={() => setRows([...rows, { id: nextId++, key: '', value: '', secret: false, was: null, touched: false, gone: false }])}>Add variable</button>
@@ -115,7 +116,7 @@ export function EnvEditor({ title, hint, scope, hasLive }: { title: string; hint
               <button className="btn pri" disabled={act.busy || !changed.length} onClick={save}>{changed.length ? `Save ${changed.length} ${changed.length === 1 ? 'change' : 'changes'}` : 'Save'}</button>
             </div>
           </div>
-        </div>
+        </div>}
       </>}
       {open === 'backup' && <EnvBackup place={scope} onClose={() => setOpen('')} onDone={reload} />}
       {open === 'code' && <Code onClose={() => setOpen('')} submit={reveal} />}

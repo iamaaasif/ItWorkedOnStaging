@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iamaaasif/ItWorkedOnStaging/internal/pki"
@@ -55,6 +56,9 @@ type Panel struct {
 	turns   sync.Map // server id -> chan struct{}, so one server makes one backup at a time
 	staged  sync.Map // id -> *stagedEnv, opened env var backups that wait for a confirmation
 
+	allowMu sync.Mutex
+	allowed atomic.Pointer[[]netip.Prefix] // added in the panel, besides cfg.Allow
+
 	setupToken string
 	setupTOTP  []byte
 	dummyHash  string
@@ -98,7 +102,11 @@ func Open(cfg Config, log *slog.Logger) (*Panel, error) {
 	if _, err := p.db.Exec("UPDATE releases SET status='failed', error='the panel was restarted' WHERE status='running'"); err != nil {
 		return nil, err
 	}
+	if err := p.loadAllowed(p.ctx); err != nil {
+		return nil, err
+	}
 	p.background(p.clean, time.Hour)
+	p.background(p.loadAllowed, time.Minute) // invitations run out
 	p.background(p.refreshDO, time.Minute)
 	p.background(p.renewCerts, 10*time.Minute)
 	p.background(p.runPlans, time.Minute)
@@ -148,6 +156,7 @@ func (p *Panel) clean(ctx context.Context) error {
 	}{
 		{"DELETE FROM sessions WHERE created_at<?", t - int64(sessionLife.Seconds())},
 		{"DELETE FROM confirms WHERE expires_at<?", t},
+		{"DELETE FROM invites WHERE expires_at<?", t},
 		{"DELETE FROM jobs WHERE status<>'running' AND finished_at<?", t - 90*day},
 	} {
 		if _, err := p.db.ExecContext(ctx, q.sql, q.arg); err != nil {

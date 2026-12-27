@@ -121,7 +121,8 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 			}
 		})
 	}
-	// Everything registered with auth needs a signed-in user.
+	// Everything registered with auth needs a signed-in user with the right
+	// role; see routeRole.
 	auth := func(pat string, h authed) {
 		open(pat, func(w http.ResponseWriter, r *http.Request) error {
 			s, err := p.session(r)
@@ -130,6 +131,9 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 			}
 			if s == nil {
 				return userErr(http.StatusUnauthorized, "Sign in first.")
+			}
+			if err := s.atLeast(roleFor(pat)); err != nil {
+				return err
 			}
 			return h(w, r, s)
 		})
@@ -142,11 +146,20 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	open("POST /api/setup/begin", p.handleSetupBegin)
 	open("POST /api/setup", p.handleSetup)
 	open("POST /api/login", p.handleLogin)
+	open("POST /api/join/begin", p.handleJoinBegin)
+	open("POST /api/join", p.handleJoin)
 	auth("POST /api/logout", p.handleLogout)
 	auth("POST /api/elevate", p.handleElevate)
 	auth("GET /api/live", p.handleLive)
 	auth("GET /api/overview", p.handleOverview)
 	auth("GET /api/audit", p.handleAudit)
+
+	auth("GET /api/team", p.handleTeam)
+	auth("PUT /api/team/{id}", p.handleRole)
+	auth("POST /api/team/invites", p.handleInvite)
+	auth("DELETE /api/team/invites/{id}", p.handleInviteRemove)
+	auth("POST /api/team/addresses", p.handleAddressAdd)
+	auth("DELETE /api/team/addresses", p.handleAddressRemove)
 
 	auth("GET /api/servers", p.handleServers)
 	auth("POST /api/servers", p.handleServerAdd)
@@ -311,8 +324,8 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Strict-Transport-Security", "max-age=31536000")
 		ip := p.realIP(r)
-		if len(p.cfg.Allow) > 0 && !inAny(p.cfg.Allow, ip) && r.URL.Path != "/healthz" {
-			http.Error(w, "Not allowed from this address.", http.StatusForbidden)
+		if !p.mayOpen(ip) && r.URL.Path != "/healthz" {
+			http.Error(w, "Not allowed from this address: "+ip.String()+"\nIf you should have access, send this address to the owner of the panel.", http.StatusForbidden)
 			return
 		}
 		if p.cfg.AccessURL != "" && r.URL.Path != "/healthz" {
