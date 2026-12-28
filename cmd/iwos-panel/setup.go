@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/iamaaasif/ItWorkedOnStaging/internal/panel"
 )
 
 const (
@@ -392,4 +394,37 @@ func runStatus(w io.Writer) error {
 	}
 	fmt.Fprintln(w, "Running and answering.")
 	return tellOpen(c)
+}
+
+func runResetLogin() error {
+	if err := needRoot(); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(confFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("the panel isn't set up yet. Run: sudo iwos-panel setup")
+	}
+	if err != nil {
+		return err
+	}
+	c := readConf(b)
+	if !active() {
+		return errors.New("the panel isn't running. See: journalctl -u " + service + " -n 30")
+	}
+	real, err := filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return err
+	}
+	tok, err := panel.NewLoginReset(real)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Open this link to choose a new password and set up 2FA again for the owner:")
+	if h := c.get("IWOS_HTTPS_HOST"); h != "" {
+		fmt.Println("\n  https://" + h + "/reset#" + tok)
+	} else {
+		fmt.Printf("\n  On your own computer:  ssh -L 8080:%s root@%s\n  Then open:             http://localhost:8080/reset#%s\n", localUI, c.get("IWOS_AGENT_HOST"), tok)
+	}
+	fmt.Println("\nIt works once, for 30 minutes. Whoever has it can take over the panel, so don't share it.\nServers, apps, settings and team members stay as they are.")
+	return nil
 }

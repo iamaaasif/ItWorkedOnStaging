@@ -63,6 +63,7 @@ const usage = `Usage: sudo iwos-panel COMMAND
   token            Save a GitHub token for updates, if the repository is private
   backup [FILE]    Save the panel's data and settings
   restore FILE     Put such a backup back, here or on a new server
+  reset-login      Forgot the password or lost the phone: a link to set new ones
   version
   serve            Run the panel; the service does this
 `
@@ -94,6 +95,8 @@ func main() {
 		err = runBackup(args)
 	case "restore":
 		err = runRestore(args)
+	case "reset-login":
+		err = runResetLogin()
 	case "version":
 		fmt.Println(version)
 	default:

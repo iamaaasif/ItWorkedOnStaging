@@ -25,13 +25,58 @@ export function Login({ onDone }: { onDone: () => void }) {
       <Field label="2FA code"><input className="inp mono" inputMode="numeric" autoComplete="one-time-code" required placeholder="6 digits" value={f.code} onChange={(e) => set({ ...f, code: e.target.value })} /></Field>
       <Err text={act.error} />
       <button className="btn pri" disabled={act.busy}>{act.busy ? 'Signing in…' : 'Sign in'}</button>
+      <details className="mu sm"><summary>Can't sign in?</summary><p>The owner runs <code className="mono">sudo iwos-panel reset-login</code> on the panel's server and gets a link to set a new password and 2FA. Everyone else asks the owner for a new invitation.</p></details>
     </Box>
   )
 }
 
+/** The code of a one-time link. A newer link pasted into the same tab only changes the part behind the #, so that loads the page again. */
+function useLinkCode() {
+  const [code] = useState(() => location.hash.slice(1))
+  useEffect(() => {
+    const again = () => location.reload()
+    window.addEventListener('hashchange', again)
+    return () => window.removeEventListener('hashchange', again)
+  }, [])
+  return code
+}
+
+function TwoFA({ who, code, set, act, label, onBack, onSubmit }: { who: { secret: string; uri: string }; code: string; set: (v: string) => void; act: ReturnType<typeof useAction>; label: string; onBack: () => void; onSubmit: () => Promise<void> }) {
+  return (
+    <Box title="Turn on 2FA" text="Scan this with an authenticator app, then enter the code it shows. Every sign-in needs one." onSubmit={() => act.run(onSubmit)}>
+      <div className="qr" role="img" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: renderSVG(who.uri, { border: 0 }) }} />
+      <Field label="Can't scan? Type this key instead"><input className="inp mono" readOnly value={who.secret} /></Field>
+      <Field label="2FA code"><input className="inp mono" inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" required autoFocus value={code} onChange={(e) => set(e.target.value)} /></Field>
+      <Err text={act.error} />
+      <button className="btn pri" disabled={act.busy}>{label}</button>
+      <button type="button" className="btn bare" onClick={onBack}>Back</button>
+    </Box>
+  )
+}
+
+/** Where the link of iwos-panel reset-login leads. */
+export function Reset({ onDone }: { onDone: () => void }) {
+  const token = useLinkCode()
+  const [f, set] = useState({ password: '', code: '' })
+  const [who, setWho] = useState<{ email: string; secret: string; uri: string } | null>(null)
+  const [scan, setScan] = useState(false)
+  const act = useAction()
+  useEffect(() => { act.run(async () => setWho(await post('/reset/begin', { token }))) }, [token])
+  if (!who) return <Box title="Reset your login" text={act.error || 'Looking up your link…'} onSubmit={() => {}}><></></Box>
+  if (!scan)
+    return (
+      <Box title="Reset your login" text="Choose a new password for the owner. Servers, apps and team members stay as they are." onSubmit={() => setScan(true)}>
+        <Field label="Email"><input className="inp" type="email" autoComplete="username" readOnly value={who.email} /></Field>
+        <Field label="New password" hint="At least 12 characters."><input className="inp" type="password" autoComplete="new-password" required minLength={12} autoFocus value={f.password} onChange={(e) => set({ ...f, password: e.target.value })} /></Field>
+        <button className="btn pri">Continue</button>
+      </Box>
+    )
+  return <TwoFA who={who} code={f.code} set={(code) => set({ ...f, code })} act={act} label="Save and sign in" onBack={() => setScan(false)} onSubmit={async () => { await post('/reset', { token, ...f }); history.replaceState(null, '', '/'); onDone() }} />
+}
+
 /** Where an invitation leads. The code is behind the #, so it's never in a log. */
 export function Join({ onDone }: { onDone: () => void }) {
-  const [token] = useState(() => location.hash.slice(1))
+  const token = useLinkCode()
   const [f, set] = useState({ name: '', password: '', code: '' })
   const [who, setWho] = useState<{ email: string; role: string; secret: string; uri: string } | null>(null)
   const [scan, setScan] = useState(false)
@@ -47,16 +92,7 @@ export function Join({ onDone }: { onDone: () => void }) {
         <button className="btn pri">Continue</button>
       </Box>
     )
-  return (
-    <Box title="Turn on 2FA" text="Scan this with an authenticator app, then enter the code it shows. Every sign-in needs one." onSubmit={() => act.run(async () => { await post('/join', { token, ...f }); history.replaceState(null, '', '/'); onDone() })}>
-      <div className="qr" role="img" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: renderSVG(who.uri, { border: 0 }) }} />
-      <Field label="Can't scan? Type this key instead"><input className="inp mono" readOnly value={who.secret} /></Field>
-      <Field label="2FA code"><input className="inp mono" inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" required autoFocus value={f.code} onChange={(e) => set({ ...f, code: e.target.value })} /></Field>
-      <Err text={act.error} />
-      <button className="btn pri" disabled={act.busy}>Join</button>
-      <button type="button" className="btn bare" onClick={() => setScan(false)}>Back</button>
-    </Box>
-  )
+  return <TwoFA who={who} code={f.code} set={(code) => set({ ...f, code })} act={act} label="Join" onBack={() => setScan(false)} onSubmit={async () => { await post('/join', { token, ...f }); history.replaceState(null, '', '/'); onDone() }} />
 }
 
 export function Setup({ onDone }: { onDone: () => void }) {
@@ -75,14 +111,5 @@ export function Setup({ onDone }: { onDone: () => void }) {
         <button className="btn pri" disabled={act.busy}>Continue</button>
       </Box>
     )
-  return (
-    <Box title="Turn on 2FA" text="Scan this with an authenticator app, then enter the code it shows. Every sign-in needs one." onSubmit={() => act.run(async () => { await post('/setup', f); onDone() })}>
-      <div className="qr" role="img" aria-label="QR code for your authenticator app" dangerouslySetInnerHTML={{ __html: renderSVG(totp.uri, { border: 0 }) }} />
-      <Field label="Can't scan? Type this key instead"><input className="inp mono" readOnly value={totp.secret} /></Field>
-      <Field label="2FA code"><input className="inp mono" inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" autoFocus {...inp('code')} /></Field>
-      <Err text={act.error} />
-      <button className="btn pri" disabled={act.busy}>Create the owner account</button>
-      <button type="button" className="btn bare" onClick={() => setTotp(null)}>Back</button>
-    </Box>
-  )
+  return <TwoFA who={totp} code={f.code} set={(code) => set({ ...f, code })} act={act} label="Create the owner account" onBack={() => setTotp(null)} onSubmit={async () => { await post('/setup', f); onDone() }} />
 }

@@ -56,6 +56,7 @@ type Panel struct {
 	turns   sync.Map // server id -> chan struct{}, so one server makes one backup at a time
 	staged  sync.Map // id -> *stagedEnv, opened env var backups that wait for a confirmation
 
+	resetMu sync.Mutex
 	allowMu sync.Mutex
 	allowed atomic.Pointer[[]netip.Prefix] // added in the panel, besides cfg.Allow
 

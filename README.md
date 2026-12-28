@@ -54,7 +54,7 @@ The owner invites people under **Settings, Team**, and gives each a role. An inv
 
 - A role covers all servers and products. A change of role works at once, and removing somebody signs them out at once.
 - If the panel only opens from certain addresses, add theirs with the invitation or under **Who can open the panel**. Somebody who is kept out sees the address to send you. An address that came with an invitation goes when that person is removed.
-- Lost password or phone: remove the person and invite them again. There is one owner.
+- Lost password or phone: remove the person and invite them again. There is one owner, who gets back in with [`sudo iwos-panel reset-login`](#looking-after-it).
 
 ### Backing up env vars
 
@@ -126,6 +126,7 @@ Setup asks for the address and who may open the panel, gets a Let's Encrypt cert
 | `sudo iwos-panel status` | Whether it runs, and where to open it |
 | `sudo apt update && sudo apt upgrade` | Update the panel with the rest of the server. It backs up first, and if that fails the panel stays as it is. The newest five of these backups are kept |
 | `sudo iwos-panel setup` | Change the address or who may open it |
+| `sudo iwos-panel reset-login` | You forgot the owner's password or lost the phone: gives a link that works once, for 30 minutes, to set a new password and 2FA. It also shows the email. Everything else stays, and the owner is signed out elsewhere |
 | `sudo iwos-panel token` | Only if this repository is private: save a GitHub token for updates. Fine-grained, only this repository, `Contents: Read-only` |
 | `sudo iwos-panel update` | The same for the panel alone |
 | `sudo iwos-panel backup` | Save data and settings in `/var/backups/iwos-panel`. The panel is off for a few seconds. The file opens everything, so keep it like a password |
