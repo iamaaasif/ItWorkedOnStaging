@@ -146,6 +146,8 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	open("POST /api/setup/begin", p.handleSetupBegin)
 	open("POST /api/setup", p.handleSetup)
 	open("POST /api/login", p.handleLogin)
+	open("POST /api/reset/begin", p.handleResetBegin)
+	open("POST /api/reset", p.handleReset)
 	open("POST /api/join/begin", p.handleJoinBegin)
 	open("POST /api/join", p.handleJoin)
 	auth("POST /api/logout", p.handleLogout)

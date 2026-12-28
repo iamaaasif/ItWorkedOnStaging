@@ -62,6 +62,23 @@ want 443/tcp "$(ufw status)"; want 8443/tcp "$(ufw status)"
 want "Not allowed" "$(cat /tmp/out)"
 want IWOS_ACME_DIR "$(cat /etc/default/iwos-panel)"
 want "Running and answering" "$(iwos-panel status)"
+refused "with sudo" sudo -u nobody iwos-panel reset-login
+refused "no owner yet" iwos-panel reset-login
+totp() { python3 -c 'import base64,hashlib,hmac,struct,sys,time
+h=hmac.new(base64.b32decode(sys.argv[1]),struct.pack(">Q",int(time.time())//30),hashlib.sha1).digest();o=h[19]&15
+print("%06d"%((struct.unpack(">I",h[o:o+4])[0]&0x7fffffff)%10**6))' "$1"; }
+post() { api --resolve $host:443:127.0.0.1 -H 'Content-Type: application/json' -d "$2" "https://$host/api/$1"; }
+secret() { sed 's/.*"secret":"\([^"]*\)".*/\1/' /tmp/out; }
+code=$(iwos-panel status | sed -n 's/.*Setup code: *//p')
+[ "$(post setup/begin "{\"token\":\"$code\",\"email\":\"o@example.test\"}")" = 200 ]; old=$(secret)
+[ "$(post setup "{\"token\":\"$code\",\"email\":\"o@example.test\",\"name\":\"O\",\"password\":\"the first password\",\"code\":\"$(totp $old)\"}")" = 200 ] || { cat /tmp/out; false; }
+o=$(iwos-panel reset-login); want "https://$host/reset#" "$o"; tok=$(sed -n 's/.*reset#//p' <<<"$o")
+[ "$(post reset/begin "{\"token\":\"$tok\"}")" = 200 ] || { cat /tmp/out; false; }; new=$(secret); [ "$new" != "$old" ]
+[ "$(post reset "{\"token\":\"$tok\",\"password\":\"the second password\",\"code\":\"$(totp $new)\"}")" = 200 ] || { cat /tmp/out; false; }
+[ "$(post reset/begin "{\"token\":\"$tok\"}")" = 403 ]
+[ "$(post login "{\"email\":\"o@example.test\",\"password\":\"the first password\",\"code\":\"$(totp $old)\"}")" = 403 ]
+[ -z "$(find /var/lib/iwos-panel/ -name '*login-reset*')" ]
+ok "a forgotten login: a link from the server sets a new password and 2FA, once"
 ok "web address: gets a certificate, and refuses an address that isn't listed"
 if [ "$(ps -o user= -p "$(systemctl show -p MainPID --value iwos-panel)")" = root ]; then echo "it runs as root"; false; fi
 

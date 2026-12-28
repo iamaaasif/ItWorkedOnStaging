@@ -7,7 +7,7 @@ import { AppPage, Apps, NewApp } from './pages/Apps'
 import { BackupsPage } from './pages/Backups'
 import { DockerPage } from './pages/Docker'
 import { DomainsPage } from './pages/Domains'
-import { Join, Login, Setup } from './pages/Gate'
+import { Join, Login, Reset, Setup } from './pages/Gate'
 import { MailPage } from './pages/Mail'
 import { ActivityPage, Settings } from './pages/Misc'
 import Overview, { productTone } from './pages/Overview'
@@ -33,6 +33,7 @@ function Root() {
   }, [load])
   if (!state) return <Loading error={error} retry={load} />
   if (state.setup) return <Setup onDone={load} />
+  if (location.pathname === '/reset' && location.hash) return <Reset onDone={load} />
   if (!state.user && location.pathname === '/join') return <Join onDone={load} />
   if (!state.user) return <Login onDone={load} />
   return <ShellProvider user={state.user}><Frame version={state.version ?? ''} /></ShellProvider>
