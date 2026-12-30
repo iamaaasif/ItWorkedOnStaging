@@ -10,13 +10,14 @@ import { CyberTab } from './CyberPanel'
 import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
 
 export function Servers() {
+  const { user } = useShell()
   const { data, error, reload, setData } = useData<Server[]>('/servers', ['server'])
   useLive((t, d) => { if (t === 'metrics') setData((p) => p && p.map((s) => (s.id === d.id ? { ...s, metrics: d.metrics } : s))) })
   const f = useFilter(data ?? [], (s) => `${s.ip} ${s.hello.hostname} ${s.hello.os}`)
   if (!data) return <Loading error={error} retry={reload} />
   return (
     <>
-      <div className="row between"><h1>Servers</h1><Link className="btn pri" href="/servers/new"><Icon name="plus" size={14} />Attach server</Link></div>
+      <div className="row between"><h1>Servers</h1>{!user.limited && <Link className="btn pri" href="/servers/new"><Icon name="plus" size={14} />Attach server</Link>}</div>
       {f.bar}
       <section className="pn">{data.length ? f.shown.length ? <ServerTable servers={f.shown} /> : <div className="empty">Nothing matches.</div> : <div className="empty">No servers yet. Attach one with a single command.</div>}</section>
     </>

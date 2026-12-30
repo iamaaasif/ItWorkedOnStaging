@@ -28,8 +28,9 @@ import (
 	"github.com/iamaaasif/ItWorkedOnStaging/internal/wire"
 )
 
-// MongoDB has no read-only session, so this client can only send the few
-// commands below, none of which writes. The official driver would add a third
+// MongoDB has no read-only session, so what looks around in it only sends the
+// commands in this file, none of which writes. Those that do are in
+// mongo_backup.go. The official driver would add a third
 // to the agent's size, keep more connections open and leave out the versions
 // before 4.2. Only its BSON package is used.
 
@@ -44,6 +45,8 @@ type mongoConn struct {
 	id     int32
 	newest int // of the server's wire versions
 	member bool
+	write  bool
+	batch  int // documents for each answer of a cursor; 20 when not set
 }
 
 type mongoError struct {
@@ -56,7 +59,7 @@ func (e *mongoError) Error() string { return e.text }
 // run sends a command and gives the answer.
 func (c *mongoConn) run(ctx context.Context, db string, cmd bson.D) (bson.Raw, error) {
 	cmd = append(slices.Clone(cmd), bson.E{Key: "$db", Value: db})
-	if c.member { // a secondary only answers when it's told that this is fine
+	if c.member && !c.write { // a secondary only answers when it's told that this is fine
 		cmd = append(cmd, bson.E{Key: "$readPreference", Value: bson.D{{Key: "mode", Value: "primaryPreferred"}}})
 	}
 	body, err := bson.Marshal(cmd)
@@ -65,6 +68,8 @@ func (c *mongoConn) run(ctx context.Context, db string, cmd bson.D) (bson.Raw, e
 	}
 	if end, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(end)
+	} else {
+		_ = c.SetDeadline(time.Time{})
 	}
 	c.id++
 	const opMsg, head = 2013, 21
@@ -229,7 +234,7 @@ func (c *mongoConn) each(ctx context.Context, db string, cmd bson.D, fn func(bso
 		if id == 0 {
 			return nil
 		}
-		batch, cmd = "nextBatch", bson.D{{Key: "getMore", Value: id}, {Key: "collection", Value: about}, {Key: "batchSize", Value: 20}}
+		batch, cmd = "nextBatch", bson.D{{Key: "getMore", Value: id}, {Key: "collection", Value: about}, {Key: "batchSize", Value: max(c.batch, 20)}}
 	}
 }
 

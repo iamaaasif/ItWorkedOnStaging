@@ -68,7 +68,7 @@ func (p *Panel) databases(ctx context.Context, app int64) ([]AppDatabase, error)
 		d.password, err = p.vault.open(box, "database:"+d.Cluster+":"+d.Name)
 		return err
 	}, `SELECT d.id,d.app_id,a.name,d.cluster,d.cluster_name,d.engine,d.host,d.port,d.name,d.user,d.password,d.ca
-		FROM databases d JOIN apps a ON a.id=d.app_id WHERE ?=0 OR d.app_id=? ORDER BY a.name`, app, app)
+		FROM databases d JOIN apps a ON a.id=d.app_id WHERE (?=0 OR d.app_id=?) AND `+inApps(ctx, "d.app_id")+` ORDER BY a.name`, app, app)
 	return l, err
 }
 
@@ -176,7 +176,7 @@ func (p *Panel) clusterDatabase(ctx context.Context, a *App, d *AppDatabase, lin
 	if a.Spec.Kind == wire.KindWordPress && db.Engine != "mysql" {
 		return userErr(400, "WordPress needs a MySQL cluster.")
 	}
-	sv, err := p.server(ctx, a.ServerID)
+	sv, err := p.server(noLimit(ctx), a.ServerID)
 	if err != nil {
 		return err
 	}

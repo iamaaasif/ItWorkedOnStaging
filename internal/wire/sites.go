@@ -293,6 +293,7 @@ type BackupDump struct {
 	SnapshotRef
 	App string `json:"app"` // empty for a server's settings
 	DB  string `json:"db,omitempty"`
+	Own bool   `json:"own,omitempty"` // of a database on its own; DB is its engine
 }
 
 func ValidSnapshot(s string) bool { return reSnap.MatchString(s) }

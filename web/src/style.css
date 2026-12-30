@@ -22,6 +22,8 @@ p { margin: 0 }
 pre { margin: 0 }
 label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; font-weight: 500 }
 label small { font-weight: 400; color: var(--mu); font-size: 12px }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0 }
+.picks { display: flex; flex-wrap: wrap; gap: 8px 16px; max-height: 180px; overflow: auto }
 label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400 }
 
 .shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100vh }

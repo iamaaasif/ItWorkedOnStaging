@@ -79,7 +79,7 @@ func TestDockerSpec(t *testing.T) {
 		}
 	}
 	for op := range wire.ReadOnly {
-		if strings.HasPrefix(op, "docker.") && !strings.Contains("docker.list docker.info docker.logs docker.env docker.file docker.images docker.db docker.db.tables docker.db.rows docker.db.query", op) {
+		if strings.HasPrefix(op, "docker.") && !strings.Contains("docker.list docker.info docker.logs docker.env docker.file docker.images docker.db docker.db.tables docker.db.rows docker.db.query docker.db.count", op) {
 			t.Errorf("%s works on a watch-only server", op)
 		}
 	}

@@ -117,27 +117,20 @@ func previewSQL(p *Panel, ctx context.Context, target string) (*Preview, error) 
 		return nil, err
 	}
 	if st.Dangerous {
-		verb, _, _ := strings.Cut(st.Verb, " ")
-		if verb == "" {
-			verb = "CHANGE"
-		}
 		pv.Title = "Dangerous: this removes or overwrites data of " + a.Name
 		pv.Verb = "Run it anyway"
-		pv.Type = verb + " " + d.Name
-		if len(st.Tables) == 1 {
-			pv.Type = verb + " " + strings.Trim(st.Tables[0], "`\"")
-		}
+		pv.Type = dangerWord(st, d.Name)
 	}
 	if a.Protected && st.Dangerous {
 		pv.Block = a.Name + " is protected, so nothing here can remove or overwrite its data. Remove the protection in its settings first, and put it back afterwards."
 		return pv, nil
 	}
-	pv.Goes = append(p.sqlEffect(ctx, a, d, st), "The statement: "+cut(q.SQL, 2000))
-	if st.Cascade {
-		pv.Notes = append([]string{"CASCADE also removes everything that depends on it, which isn't counted here."}, pv.Notes...)
-	} else if st.Verb == "DELETE" {
-		pv.Notes = append([]string{"Rows in other tables that are linked to these can go with them, which isn't counted here."}, pv.Notes...)
-	}
+	limit, cancel := context.WithTimeout(ctx, waitQuery)
+	defer cancel()
+	pv.Goes = append(sqlEffect(d.Name, st, func(text string) (out wire.DBResult, err error) {
+		return out, p.within(limit, waitQuery, a.ServerID, wire.OpDBQuery, wire.DBSQL{Database: d.wire(), SQL: text}, &out)
+	}), "The statement: "+cut(q.SQL, 2000))
+	pv.Notes = append(sqlNotes(st), pv.Notes...)
 	if len(stores) == 0 {
 		pv.Block = "Add a backup destination first, so there is a way back."
 	}
@@ -149,22 +142,19 @@ func previewSQL(p *Panel, ctx context.Context, target string) (*Preview, error) 
 
 // sqlEffect says what a statement does to the data, in words and numbers. The
 // counting is done in a read-only session.
-func (p *Panel) sqlEffect(ctx context.Context, a *App, d *AppDatabase, st *wire.Statement) []string {
-	ctx, cancel := context.WithTimeout(ctx, waitQuery)
-	defer cancel()
+func sqlEffect(name string, st *wire.Statement, read func(sql string) (wire.DBResult, error)) []string {
 	count := func(sql string) (int64, bool) {
-		var out wire.DBResult
-		if err := p.within(ctx, waitQuery, a.ServerID, wire.OpDBQuery, wire.DBSQL{Database: d.wire(), SQL: sql}, &out); err != nil || len(out.Rows) != 1 || len(out.Rows[0]) != 1 || out.Rows[0][0] == nil {
+		out, err := read(sql)
+		if err != nil {
 			return 0, false
 		}
-		n, err := strconv.ParseInt(*out.Rows[0][0], 10, 64)
-		return n, err == nil
+		return oneNumber(out)
 	}
 	if st.Verb == "" {
-		return []string{"The panel can't tell what this one does. It could remove anything in " + d.Name}
+		return []string{"The panel can't tell what this one does. It could remove anything in " + name}
 	}
 	if !st.Dangerous {
-		return []string{"Nothing is removed: this adds to " + d.Name}
+		return []string{"Nothing is removed: this adds to " + name}
 	}
 	var out []string
 	for _, c := range st.Counts {

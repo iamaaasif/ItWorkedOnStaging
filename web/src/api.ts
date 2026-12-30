@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 // --- types shared with the Go API
 
 export type Env = 'production' | 'staging'
-export interface User { id: number; email: string; name: string; role: string }
+export interface User { id: number; email: string; name: string; role: string; limited: boolean }
 export interface Metrics {
   at: string; cpu: number; load1: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number
   netIn: number; netOut: number; uptime: number
@@ -53,14 +53,15 @@ export interface Store { id: number; name: string; kind: string; url: string; ke
 export interface Keep { last: number; daily: number; weekly: number; monthly: number }
 export type Every = 'hourly' | '6h' | 'daily' | 'weekly'
 export interface Plan {
-  id: number; kind: 'app' | 'docker' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
+  id: number; kind: 'app' | 'docker' | 'db' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; storeId: number; store: string; every: Every; atHour: number
   keep: Keep; paused: boolean; next: number; last: number; lastOk: number; error: string
 }
 export interface Point {
-  id: number; storeId: number; store: string; kind: 'app' | 'docker' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number; env: boolean
-  detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[]; docker?: { version: string; volumes: { name: string }[] | null; dbs: { service: string; names: string[] }[] | null } }
+  id: number; storeId: number; store: string; kind: 'app' | 'docker' | 'db' | 'mail' | 'server' | 'panel'; appId: number; serverId: string; name: string; why: string; at: number; bytes: number; added: number; env: boolean
+  detail: { spec?: Spec; dbs?: { name: string; engine: string }[]; environment?: Env; url?: string; boxes?: string[]; docker?: { version: string; volumes: { name: string }[] | null; dbs: { service: string; names: string[] }[] | null }; own?: { name: string; engine: string; version: string } }
 }
 export interface Backups { stores: Store[]; plans: Plan[]; points: Point[] }
+export interface OwnDB { id: number; serverId: string; server: string; name: string; engine: string }
 export interface AppDatabase { id: number; appId: number; app: string; cluster: string; clusterName: string; engine: string; host: string; port: number; name: string; user: string }
 export interface MailServer {
   serverId: string; server: string; host: string; status: string; error: string

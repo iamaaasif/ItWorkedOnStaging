@@ -345,7 +345,7 @@ func (p *Panel) servers(ctx context.Context, id string) ([]Server, error) {
 		s.Enrolled = serial != ""
 		return json.Unmarshal([]byte(hello), &s.Hello)
 	}, `SELECT id,name,protected,ip,hello,cert_serial,seen_at,created_at,droplet_id,destroyed_at,
-		(SELECT count(*) FROM apps WHERE server_id=servers.id AND deleted_at=0) FROM servers WHERE ?='' OR id=? ORDER BY name`, id, id)
+		(SELECT count(*) FROM apps WHERE server_id=servers.id AND deleted_at=0) FROM servers WHERE (?='' OR id=?) AND `+inServers(ctx, "id")+` ORDER BY name`, id, id)
 	if err != nil {
 		return nil, err
 	}

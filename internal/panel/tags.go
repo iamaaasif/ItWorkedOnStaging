@@ -93,7 +93,7 @@ type Link struct {
 func (p *Panel) links(ctx context.Context, product int64) ([]Link, error) {
 	return rows(ctx, p.db, func(r *sql.Rows, l *Link) error {
 		return r.Scan(&l.ProductID, &l.Environment, &l.Kind, &l.Ref, &l.Name)
-	}, "SELECT product_id,environment,kind,ref,name FROM product_links WHERE ?=0 OR product_id=? ORDER BY name", product, product)
+	}, "SELECT product_id,environment,kind,ref,name FROM product_links WHERE (?=0 OR product_id=?) AND "+inProducts(ctx, "product_id")+" ORDER BY name", product, product)
 }
 
 func (p *Panel) handleLinks(w http.ResponseWriter, r *http.Request, s *session) error {

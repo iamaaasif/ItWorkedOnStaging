@@ -341,6 +341,16 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.DockerDBRows) (any, error) { return dockerDBRows(ctx, r) })
 	case wire.OpDockerDBQuery:
 		return into(body, func(r wire.DockerDBSQL) (any, error) { return dockerDBQuery(ctx, r) })
+	case wire.OpMongoCount:
+		return into(body, func(r wire.MongoWrite) (any, error) { return mongoCount(ctx, r) })
+	case wire.OpDBSave:
+		return into(body, func(r wire.DBSave) (any, error) { return a.dbSave(ctx, r, emit) })
+	case wire.OpDBLoad:
+		return into(body, func(r wire.DBLoad) (any, error) { return nil, a.dbLoad(ctx, r, emit) })
+	case wire.OpDBWrite:
+		return into(body, func(r wire.DockerDBSQL) (any, error) { return dbWrite(ctx, r) })
+	case wire.OpMongoWrite:
+		return into(body, func(r wire.MongoWrite) (any, error) { return mongoWrite(ctx, r) })
 	case wire.OpRunList:
 		return a.runApps(ctx)
 	case wire.OpRunLogs:

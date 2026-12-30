@@ -20,7 +20,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built: roles per server or product, deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+Not built: deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
 ## Servers that already run something
 
@@ -53,7 +53,9 @@ The owner invites people under **Settings, Team**, and gives each a role. An inv
 | Change anything else, see secrets and database content, delete | | | Yes | Yes |
 | Team, connected accounts, alerts, backup storage | | | | Yes |
 
-- A role covers all servers and products. A change of role works at once, and removing somebody signs them out at once.
+- A change of role works at once, and removing somebody signs them out at once.
+- **Everything, or some servers and products.** With **Change access** or in the invitation you can limit somebody to the servers and products you tick. A server brings everything on it. A product brings its apps wherever they run, with their domains, databases, backups and env vars, the Docker apps assigned to it, and the App Platform apps linked to it, but not the servers. Setting up a new app needs both its server and its product. What is outside looks as if it didn't exist, also in the activity, the jobs and the alerts. Attaching servers, making products, the connected accounts, alerts, and replacing DNS records that the panel didn't make stay with people who aren't limited.
+- A limit is about what the panel shows and does. Code that a developer deploys can still do on a server what its Linux user can.
 - If the panel only opens from certain addresses, add theirs with the invitation or under **Who can open the panel**. Somebody who is kept out sees the address to send you. An address that came with an invitation goes when that person is removed.
 - Lost password or phone: remove the person and invite them again. There is one owner, who gets back in with [`sudo iwos-panel reset-login`](#looking-after-it).
 
@@ -240,7 +242,7 @@ On a watch-only server you can look at them and read the logs, nothing more. App
 
 ## Looking into databases
 
-The Databases tab of a server shows PostgreSQL, MySQL, MariaDB and MongoDB that run directly on it, whoever installed them. Those in Docker are on the Docker tab. It is for the owner and admins, only reads, and works on a watch-only server.
+The Databases tab of a server shows PostgreSQL, MySQL, MariaDB and MongoDB that run directly on it, whoever installed them. Those in Docker are on the Docker tab. It is for the owner and admins, and works on a watch-only server. Looking only ever reads; [changes and backups](#changing-and-backing-them-up) are separate.
 
 | | How the agent gets in |
 | --- | --- |
@@ -253,6 +255,19 @@ If a database wants another login, press **Enter login**. A user that can only r
 - PostgreSQL, MySQL and MariaDB get a read-only session and take read-only SQL, with the same limits as [in Docker](#docker-apps).
 - MongoDB has no read-only session, so the agent can only send it commands that read. Documents can be searched by field or with a filter in MongoDB's own language, as JSON. `$where` and other operators that run JavaScript are refused, and there is no box for commands or aggregations.
 - MongoDB that accepts only TLS connections can't be opened yet.
+
+### Changing and backing them up
+
+Both work for databases in Docker and for those directly on a server, once the server isn't watch-only.
+
+**Backups** press the button next to a database, or give it a schedule under Backups. PostgreSQL, MySQL and MariaDB are dumped with the tools of the database itself, so a backup is from one moment in time. MongoDB is read collection by collection, with its indexes, and written in the format of `mongodump`. Everything goes encrypted to your backup storage. A restore either replaces the database, after making a backup of how it is now, or makes a new one next to it, also from a backup of another database of the same kind. The download is an SQL file, or a zip for MongoDB that `mongorestore` reads.
+
+**Changes** take one statement: `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or a change to a table. For MongoDB a form adds, changes or removes documents, or removes a collection. You see how many rows or documents it hits, type what it does and enter a 2FA code. The panel makes a backup first and doesn't go on if that fails. Dropping a database isn't possible, and neither is reaching another database, the database's own tables, files or programs.
+
+- A PostgreSQL database is restored beside the live one and then takes its place, so a failed restore leaves everything as it was. MySQL is tried in a copy first, but the tables are empty while the real one is filled. MongoDB is empty while it is filled too. If that fails, the backup made just before goes back.
+- Both need free disk space of about the size of the database, on the server. The agent checks.
+- A MongoDB backup isn't from one single moment if something writes meanwhile. Its users belong to the whole server, so they aren't in the backup of one database.
+- PostgreSQL statements run as the owner of the table, not as an administrator. In MySQL and MongoDB they run with the login that the panel found or that you entered.
 
 ## Docker apps
 
@@ -279,13 +294,13 @@ If a rollback fails or the agent restarts during a release, the agent checks the
 - One query runs at a time on a server, stops after 10 seconds, and shows at most 200 rows and 16 MB.
 - The login is the container's main one, so it sees rows that row level security hides from the app. A view runs its functions with that login too.
 - What is opened and every statement is in the audit log.
-- SQL that changes these databases isn't possible in the panel. PostgreSQL, MySQL and MariaDB that keep their files outside the usual folders, such as Bitnami's images, aren't found.
+- [Changes and backups](#changing-and-backing-them-up) of a single database are separate from looking. PostgreSQL, MySQL and MariaDB that keep their files outside the usual folders, such as Bitnami's images, aren't found.
 
 - Containers are replaced in place, so an app can be off for a few seconds during a deploy.
 - If a release fails, what ran before comes back, including services that were stopped at the time.
 - Going back changes containers only. What a migration did to the database stays.
 - Env vars are the lines of the app's own `.env`, and only there. If the app doesn't come up with a change, the file is put back. The same goes for the compose file.
-- A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
+- A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. MongoDB is dumped with its users too. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
 - Volumes are never deleted, and old images stay until somebody removes them.
 - "Look for old images" on the Docker tab lists every image, its size and why it stays. "Remove old images" shows what goes and asks for the server's name first. These always stay: images of a container, also a stopped one; the last 5 versions of each app that the panel can go back to; the 2 versions before the one in use, for apps that something else deploys; and newer versions that nothing runs yet. An image that didn't come from a registry can't be downloaded again, so removing one takes a 2FA code too. What building images left behind goes with them. Volumes and containers are never touched.
 - A registry login is kept by Docker in root's home, as `docker login` does.

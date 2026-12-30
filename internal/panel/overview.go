@@ -27,7 +27,7 @@ func (p *Panel) handleOverview(w http.ResponseWriter, r *http.Request, s *sessio
 	if err != nil {
 		return err
 	}
-	do := p.doState()
+	do := p.doFor(ctx)
 	more, err := p.moreAlerts(ctx)
 	if err != nil {
 		return err

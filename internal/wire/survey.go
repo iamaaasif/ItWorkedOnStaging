@@ -23,7 +23,7 @@ var ReadOnly = map[string]bool{
 	OpFileSearch: true, OpFileZip: true, OpAgentUpdate: true,
 	OpDockerList: true, OpDockerInfo: true, OpDockerLogs: true, OpDockerEnv: true, OpDockerFile: true, OpDockerImages: true,
 	OpRunList: true, OpRunLogs: true, OpRunLogZip: true,
-	OpHostDBs: true, OpDockerDBs: true, OpDockerDBTables: true, OpDockerDBRows: true, OpDockerDBQuery: true,
+	OpHostDBs: true, OpDockerDBs: true, OpDockerDBTables: true, OpDockerDBRows: true, OpDockerDBQuery: true, OpMongoCount: true,
 	OpCyber: true, OpCyberConnect: true, OpCyberDisconnect: true,
 }
 

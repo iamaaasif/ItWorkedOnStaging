@@ -60,6 +60,9 @@ func init() {
 		"docker.remove":    {previewDockerRemove, runDockerRemove},
 		"docker.restore":   {previewDockerRestore, runDockerRestore},
 		"docker.stop":      {previewDockerStop, runDockerStop},
+		"db.restore":       {previewOwnRestore, runOwnRestore},
+		"db.sql":           {previewOwnSQL, runOwnSQL},
+		"db.mongo":         {previewOwnMongo, runOwnMongo},
 		"domain.remove":    {previewDomainRemove, runDomainRemove},
 		"domain.takeover":  {previewTakeover, runTakeover},
 		"droplet.destroy":  {previewDropletDestroy, runDropletDestroy},
@@ -97,6 +100,9 @@ func (p *Panel) handlePreview(w http.ResponseWriter, r *http.Request, s *session
 	}
 	if !s.canDestroy() {
 		return userErr(http.StatusForbidden, "Only owners and admins can do this.")
+	}
+	if s.Limited && !limitedKind[in.Kind] {
+		return userErr(http.StatusForbidden, closedToLimited)
 	}
 	if err := ownersOnly(s, in.Kind); err != nil {
 		return err
@@ -207,7 +213,7 @@ func previewAppDelete(p *Panel, ctx context.Context, target string) (*Preview, e
 		pv.Block = a.Name + " is protected. Remove the protection first."
 		return pv, nil
 	}
-	sv, err := p.server(ctx, a.ServerID)
+	sv, err := p.server(noLimit(ctx), a.ServerID)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +278,7 @@ func runAppDelete(p *Panel, ctx context.Context, s *session, target string) (*Jo
 	return p.start(Job{Kind: "delete", Title: "Move " + a.Name + " to the trash", AppID: a.ID, ServerID: a.ServerID, By: s.Name},
 		func(ctx context.Context, out func(wire.Progress)) error {
 			out(wire.Progress{Step: "Move to trash"})
-			if sv, err := p.server(ctx, a.ServerID); err != nil {
+			if sv, err := p.server(noLimit(ctx), a.ServerID); err != nil {
 				return err
 			} else if sv.Destroyed != 0 { // nothing is left there to move
 				_, err := p.db.Exec("UPDATE apps SET deleted_at=? WHERE id=?", now(), a.ID)
@@ -435,6 +441,7 @@ func runServerRemove(p *Panel, ctx context.Context, s *session, target string) (
 		"DELETE FROM mail_servers WHERE server_id=?",
 		"DELETE FROM plans WHERE server_id=?",
 		"DELETE FROM plans WHERE kind='docker' AND app_id IN (SELECT id FROM docker_apps WHERE server_id=?)",
+		"DELETE FROM plans WHERE kind='db' AND app_id IN (SELECT id FROM own_dbs WHERE server_id=?)",
 		"DELETE FROM docker_apps WHERE server_id=?",
 		"DELETE FROM tags WHERE kind='server' AND ref=?",
 		"DELETE FROM servers WHERE id=?",

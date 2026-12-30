@@ -18,7 +18,7 @@ import (
 )
 
 // A backup of a Docker app holds its folder with .env, its volumes, and a dump
-// of each PostgreSQL and MySQL database in it. The files of a database that
+// of each PostgreSQL, MySQL and MongoDB database in it. The files of a database that
 // runs can't be copied safely, so its volume is left out.
 
 var (
@@ -294,6 +294,28 @@ func (a *Agent) dockerBackup(ctx context.Context, b wire.DockerBackup, emit func
 			return nil, err
 		}
 	}
+	dumped := map[string]bool{} // containers of MongoDB
+	if l, err := dbContainers(ctx, s.Project); err != nil {
+		return nil, err
+	} else if l = slices.DeleteFunc(l, func(p *dbPlace) bool { return p.engine != "mongo" || !wire.ValidService(p.service) }); len(l) > 0 {
+		if err := timed(emit, "MongoDB", func(line func(string)) error {
+			for _, p := range l {
+				names, err := p.dumpMongo(ctx, filepath.Join(dumps, p.service+".mongo"), line)
+				if errors.As(err, &errLocked{}) {
+					line("Warning: the agent can't log in to MongoDB in " + p.name + ", so its files are copied while it runs. Back it up on its Databases panel with a login as well")
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				dumped[p.c.ID] = true
+				res.Detail.DBs = append(res.Detail.DBs, wire.DockerDBDump{Service: p.service, Engine: "mongo", Names: names})
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if err := timed(emit, "Upload", func(line func(string)) error {
 		paths := []string{dumps}
 		if ownFolder(s.Dir) {
@@ -315,7 +337,7 @@ func (a *Agent) dockerBackup(ctx context.Context, b wire.DockerBackup, emit func
 		}
 		for _, v := range vols {
 			if slices.ContainsFunc(l, func(c container) bool {
-				return dbEngine(c) != "" && slices.ContainsFunc(c.Mounts, func(m dockerMount) bool { return m.Name == v.Name })
+				return (dbEngine(c) != "" || dumped[c.ID]) && slices.ContainsFunc(c.Mounts, func(m dockerMount) bool { return m.Name == v.Name })
 			}) {
 				continue // its content is in the dumps
 			}
@@ -371,7 +393,7 @@ func (a *Agent) dockerRestore(ctx context.Context, r wire.DockerRestore, emit fu
 		}
 	}
 	for _, d := range r.Detail.DBs {
-		if !wire.ValidService(d.Service) || d.Engine != "pg" && d.Engine != "mysql" || slices.ContainsFunc(d.Names, func(n string) bool { return !dockerDB.MatchString(n) }) {
+		if !wire.ValidService(d.Service) || !slices.Contains([]string{"pg", "mysql", "mongo"}, d.Engine) || slices.ContainsFunc(d.Names, func(n string) bool { return !dockerDB.MatchString(n) }) {
 			return errors.New("bad database name")
 		}
 	}
@@ -504,6 +526,12 @@ func (a *Agent) dockerRestore(ctx context.Context, r wire.DockerRestore, emit fu
 				in, err := inspect(ctx, l[:1])
 				if err != nil {
 					return err
+				}
+				if d.Engine == "mongo" {
+					if err := loadMongos(ctx, s.Project, d, work+"/dumps/"+d.Service+".mongo", line); err != nil {
+						return err
+					}
+					continue
 				}
 				db := dbServer{l[0].ID, d.Service, d.Engine, first(in[0].env("POSTGRES_USER"), "postgres")}
 				if err := db.ready(ctx); err != nil {

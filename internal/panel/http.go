@@ -135,6 +135,12 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 			if err := s.atLeast(roleFor(pat)); err != nil {
 				return err
 			}
+			if s.Limited {
+				r = r.WithContext(withLimit(r.Context(), s.ID))
+				if err := p.admit(r.Context(), pat, r); err != nil {
+					return err
+				}
+			}
 			return h(w, r, s)
 		})
 	}
@@ -214,6 +220,10 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("POST /api/servers/{sid}/db/query", p.handleDockerDBQuery)
 	auth("PUT /api/servers/{sid}/db/login", p.handleDBLogin)
 	auth("DELETE /api/servers/{sid}/db/login", p.handleDBLoginForget)
+	auth("POST /api/servers/{sid}/db/own", p.handleOwnDB)
+	auth("POST /api/servers/{sid}/db/restore", p.handleOwnRestore)
+	auth("POST /api/servers/{sid}/docker/{project}/db/own", p.handleOwnDB)
+	auth("POST /api/servers/{sid}/docker/{project}/db/restore", p.handleOwnRestore)
 	auth("GET /api/servers/{sid}/docker/{project}/db", p.handleDockerDBs)
 	auth("GET /api/servers/{sid}/docker/{project}/db/tables", p.handleDockerDBTables)
 	auth("GET /api/servers/{sid}/docker/{project}/db/rows", p.handleDockerDBRows)
@@ -448,11 +458,14 @@ func (p *Panel) handleLive(w http.ResponseWriter, r *http.Request, s *session) e
 	return st.follow(r.Context(), ch, func(e event) bool {
 		if time.Now().After(next) {
 			next = time.Now().Add(time.Minute)
-			if s, err := p.session(r); err != nil || s == nil {
+			// Somebody whose limit came or went starts over with the right one.
+			if again, err := p.session(r); err != nil || again == nil || again.Limited != s.Limited {
 				return false
 			}
 		}
-		st.sendRaw(e.Topic, e.Data)
+		if p.mayHear(r.Context(), s.Name, e) {
+			st.sendRaw(e.Topic, e.Data)
+		}
 		return true
 	})
 }

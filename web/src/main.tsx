@@ -49,7 +49,7 @@ class Screen extends Component<{ children: ReactNode }, { error: string }> {
   }
 }
 
-function page(path: string) {
+function page(path: string, user: User) {
   const [, a, b, c, d, e] = path.split('/')
   switch (a) {
     case '': return <Overview />
@@ -61,7 +61,7 @@ function page(path: string) {
     case 'mail': return <MailPage />
     case 'platform': return b === 'cluster' && c ? <Cluster key={c} id={c} /> : b ? <PlatformApp key={b} id={b} /> : <Platform />
     case 'activity': return <ActivityPage />
-    case 'settings': return <Settings />
+    case 'settings': return user.limited ? <div className="empty">The settings are about everything in the panel, and you work with some servers and products. Ask the owner.</div> : <Settings />
   }
   return <div className="empty">There is nothing at this address.</div>
 }
@@ -90,9 +90,9 @@ function Frame({ version }: { version: string }) {
     <div className="shell">
       <aside className={`side ${menu ? 'open' : ''}`}>
         <Link href="/" className="brand"><img src="/icon.svg" alt="" /><span>ItWorkedOnStaging<small>internal · {version}</small></span></Link>
-        <nav aria-label="Main" className="col" style={{ gap: 2 }}>{NAV.map(([href, label, icon]) => <Link key={href} href={href} className={`nav ${first === href ? 'on' : ''}`} aria-current={first === href ? 'page' : undefined}><Icon name={icon} />{label}</Link>)}</nav>
+        <nav aria-label="Main" className="col" style={{ gap: 2 }}>{NAV.filter(([href]) => !(user.limited && href === '/settings')).map(([href, label, icon]) => <Link key={href} href={href} className={`nav ${first === href ? 'on' : ''}`} aria-current={first === href ? 'page' : undefined}><Icon name={icon} />{label}</Link>)}</nav>
         {!!products.data?.length && <nav aria-label="Products" className="col" style={{ gap: 2 }}><div className="nav-title">Products</div>{products.data.map((p) => <Link key={p.id} href={`/products/${p.id}`} className={`nav ${path === `/products/${p.id}` ? 'on' : ''}`}><span className={`dot ${productTone(p)[0]}`} />{p.name}</Link>)}</nav>}
-        <div className="card pn" style={{ marginTop: 'auto', padding: 10, gap: 6 }}><b className="sm wrap">{user.name}</b><span className="mu sm">{user.role} · 2FA on</span><button className="link sm" onClick={() => attempt(async () => { await post('/logout'); location.href = '/' })}>Sign out</button></div>
+        <div className="card pn" style={{ marginTop: 'auto', padding: 10, gap: 6 }}><b className="sm wrap">{user.name}</b><span className="mu sm">{user.role}{user.limited && ', limited'} · 2FA on</span><button className="link sm" onClick={() => attempt(async () => { await post('/logout'); location.href = '/' })}>Sign out</button></div>
       </aside>
       <main style={{ minWidth: 0 }}>
         <div className="top">
@@ -102,7 +102,7 @@ function Frame({ version }: { version: string }) {
           <button className="btn" aria-label="Search or jump" onClick={() => setPalette(true)}><Icon name="search" size={15} /><span className="mono mu keys">Ctrl K</span></button>
           <button className="btn" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} onClick={() => { const t = theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); setTheme(t) }}><Icon name="moon" size={15} /></button>
         </div>
-        <div className="page"><Screen key={path.split('/').slice(0, 3).join('/')}>{page(path)}</Screen></div>
+        <div className="page"><Screen key={path.split('/').slice(0, 3).join('/')}>{page(path, user)}</Screen></div>
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
     </div>

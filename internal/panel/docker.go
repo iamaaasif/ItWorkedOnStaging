@@ -37,7 +37,7 @@ func (p *Panel) dockerApps(ctx context.Context, where string, args ...any) ([]Do
 		}
 		return json.Unmarshal([]byte(spec), &d.Spec)
 	}, `SELECT k.id,k.server_id,s.name,k.project,k.product_id,coalesce(p.name,''),k.environment,k.spec,k.created_at
-		FROM docker_apps k JOIN servers s ON s.id=k.server_id LEFT JOIN products p ON p.id=k.product_id WHERE `+where+` ORDER BY k.project, s.name`, args...)
+		FROM docker_apps k JOIN servers s ON s.id=k.server_id LEFT JOIN products p ON p.id=k.product_id WHERE (`+where+`) AND `+inReach(ctx, "k.server_id", "k.product_id")+` ORDER BY k.project, s.name`, args...)
 }
 
 func (p *Panel) dockerApp(ctx context.Context, id int64) (*DockerApp, error) {
@@ -70,6 +70,13 @@ func refTo(a *DockerApp, project string) wire.DockerRef {
 // dockerTarget reads the server and app from the address. With change set, the
 // server must allow changes.
 func (p *Panel) dockerTarget(ctx context.Context, server, project string, change bool) (*Server, *DockerApp, error) {
+	a, err := p.dockerOn(ctx, server, project)
+	if err != nil {
+		return nil, nil, err
+	}
+	if a != nil { // then they may see it, with or without the rest of the server
+		ctx = noLimit(ctx)
+	}
 	sv, err := p.server(ctx, server)
 	if err != nil {
 		return nil, nil, err
@@ -79,8 +86,7 @@ func (p *Panel) dockerTarget(ctx context.Context, server, project string, change
 			return nil, nil, err
 		}
 	}
-	a, err := p.dockerOn(ctx, server, project)
-	return sv, a, err
+	return sv, a, nil
 }
 
 // dockerSpec is the saved settings, or what the agent makes of the app.

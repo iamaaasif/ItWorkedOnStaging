@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -57,7 +58,13 @@ func dbPlaces(r *http.Request) string {
 }
 
 func (p *Panel) dbLogins(r *http.Request) (map[string]*wire.DBLogin, error) {
-	rows, err := p.db.QueryContext(r.Context(), "SELECT place,login FROM db_logins WHERE server_id=?", r.PathValue("sid"))
+	return p.savedLogins(r.Context(), r.PathValue("sid"), dbPlaces(r))
+}
+
+// savedLogins are the logins of the places that start with a text, by the rest
+// of their name.
+func (p *Panel) savedLogins(ctx context.Context, server, start string) (map[string]*wire.DBLogin, error) {
+	rows, err := p.db.QueryContext(ctx, "SELECT place,login FROM db_logins WHERE server_id=?", server)
 	if err != nil {
 		return nil, err
 	}
@@ -69,11 +76,11 @@ func (p *Panel) dbLogins(r *http.Request) (map[string]*wire.DBLogin, error) {
 		if err := rows.Scan(&place, &box); err != nil {
 			return nil, err
 		}
-		n, ok := strings.CutPrefix(place, dbPlaces(r))
+		n, ok := strings.CutPrefix(place, start)
 		if !ok {
 			continue
 		}
-		text, err := p.vault.open(box, "db_login:"+r.PathValue("sid")+":"+place)
+		text, err := p.vault.open(box, "db_login:"+server+":"+place)
 		if err != nil {
 			return nil, err
 		}

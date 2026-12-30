@@ -46,7 +46,7 @@ func (p *Panel) domains(ctx context.Context, where string, args ...any) ([]Domai
 	}, `SELECT d.id,d.host,d.server_id,s.name,d.kind,d.app_id,coalesce(a.name,''),d.port,d.redirect,d.keep_path,d.proxied,d.auth_user,d.auth_hash,
 		d.no_index,d.dns,d.takeover,d.record_id,d.status,d.error,coalesce(c.until,0),coalesce(c.error,'')
 		FROM domains d JOIN servers s ON s.id=d.server_id LEFT JOIN apps a ON a.id=d.app_id LEFT JOIN certs c ON c.host=d.host
-		WHERE `+where+` ORDER BY d.host`, args...)
+		WHERE (`+where+`) AND (`+inServers(ctx, "d.server_id")+` OR d.app_id<>0 AND `+inApps(ctx, "d.app_id")+`) ORDER BY d.host`, args...)
 }
 
 func (p *Panel) domain(ctx context.Context, id int64) (*Domain, error) {
@@ -72,7 +72,7 @@ func (p *Panel) handleDomains(w http.ResponseWriter, r *http.Request, s *session
 		AppID string `json:"appId"`
 	}
 	ext := []platform{}
-	for _, a := range p.doState().Apps {
+	for _, a := range p.doFor(r.Context()).Apps {
 		for _, d := range a.Spec.Domains {
 			ext = append(ext, platform{d.Domain, a.Spec.Name, a.ID})
 		}
@@ -109,6 +109,7 @@ func (p *Panel) checkDomain(ctx context.Context, in *domainInput, old *Domain) (
 			return "", userErr(400, "Pick an app.")
 		}
 		in.ServerID, in.Port, in.Redirect, site.App = a.ServerID, 0, "", &a.Spec
+		ctx = noLimit(ctx)
 	} else {
 		in.AppID = 0
 	}
@@ -213,6 +214,9 @@ func (p *Panel) handleDomainEdit(w http.ResponseWriter, r *http.Request, s *sess
 func (p *Panel) handleDomainRetry(w http.ResponseWriter, r *http.Request, s *session) error {
 	id, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := p.domain(r.Context(), id); err != nil {
 		return err
 	}
 	return p.replyDomainJob(w, s.Name, id)
@@ -327,7 +331,7 @@ func public(a netip.Addr) bool {
 
 // serverIP is the public address of a server.
 func (p *Panel) serverIP(ctx context.Context, id string) (string, error) {
-	sv, err := p.server(ctx, id)
+	sv, err := p.server(noLimit(ctx), id)
 	if err != nil {
 		return "", err
 	}
@@ -529,7 +533,7 @@ func (p *Panel) dropDomain(ctx context.Context, d *Domain) error {
 			}
 		}
 	}
-	sv, err := p.server(ctx, d.ServerID)
+	sv, err := p.server(noLimit(ctx), d.ServerID)
 	if err != nil {
 		return err
 	}

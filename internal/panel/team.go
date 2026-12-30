@@ -222,30 +222,45 @@ func (p *Panel) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 
 type member struct {
 	User
-	Since int64 `json:"since"`
-	Seen  int64 `json:"seen"` // 0 if not signed in
+	Since  int64   `json:"since"`
+	Seen   int64   `json:"seen"`   // 0 if not signed in
+	Limits *Limits `json:"limits"` // nil for everything
 }
 
 type invite struct {
-	ID      int64  `json:"id"`
-	Email   string `json:"email"`
-	Role    string `json:"role"`
-	By      string `json:"by"`
-	Expires int64  `json:"expires"`
-	Address string `json:"address"`
+	ID      int64   `json:"id"`
+	Email   string  `json:"email"`
+	Role    string  `json:"role"`
+	Limits  *Limits `json:"limits"` // nil for everything
+	By      string  `json:"by"`
+	Expires int64   `json:"expires"`
+	Address string  `json:"address"`
 }
 
 func (p *Panel) handleTeam(w http.ResponseWriter, r *http.Request, s *session) error {
 	ctx := r.Context()
+	limits, err := p.readLimits(ctx, "user_id")
+	if err != nil {
+		return err
+	}
+	theirs, err := p.readLimits(ctx, "invite_id")
+	if err != nil {
+		return err
+	}
 	people, err := rows(ctx, p.db, func(r *sql.Rows, v *member) error {
-		return r.Scan(&v.ID, &v.Email, &v.Name, &v.Role, &v.Since, &v.Seen)
-	}, "SELECT id,email,name,role,created_at,coalesce((SELECT max(seen_at) FROM sessions WHERE user_id=users.id),0) FROM users ORDER BY id")
+		err := r.Scan(&v.ID, &v.Email, &v.Name, &v.Role, &v.Limited, &v.Since, &v.Seen)
+		v.Limits = limitsFor(limits, v.ID, v.Limited)
+		return err
+	}, "SELECT id,email,name,role,limited,created_at,coalesce((SELECT max(seen_at) FROM sessions WHERE user_id=users.id),0) FROM users ORDER BY id")
 	if err != nil {
 		return err
 	}
 	invites, err := rows(ctx, p.db, func(r *sql.Rows, v *invite) error {
-		return r.Scan(&v.ID, &v.Email, &v.Role, &v.By, &v.Expires, &v.Address)
-	}, "SELECT id,email,role,by,expires_at,coalesce((SELECT prefix FROM allowed WHERE invite_id=invites.id),'') FROM invites WHERE expires_at>? ORDER BY id", now())
+		var limited bool
+		err := r.Scan(&v.ID, &v.Email, &v.Role, &limited, &v.By, &v.Expires, &v.Address)
+		v.Limits = limitsFor(theirs, v.ID, limited)
+		return err
+	}, "SELECT id,email,role,limited,by,expires_at,coalesce((SELECT prefix FROM allowed WHERE invite_id=invites.id),'') FROM invites WHERE expires_at>? ORDER BY id", now())
 	if err != nil {
 		return err
 	}
@@ -269,7 +284,10 @@ func hashOf(tok string) []byte {
 }
 
 func (p *Panel) handleInvite(w http.ResponseWriter, r *http.Request, s *session) error {
-	in, err := decode[struct{ Email, Role, Address, Code string }](r)
+	in, err := decode[struct {
+		Email, Role, Address, Code string
+		Limits                     *Limits
+	}](r)
 	if err != nil {
 		return err
 	}
@@ -278,6 +296,10 @@ func (p *Panel) handleInvite(w http.ResponseWriter, r *http.Request, s *session)
 		return userErr(400, "Enter a valid email address.")
 	}
 	if err := canInvite(in.Role); err != nil {
+		return err
+	}
+	reach, err := p.checkLimits(r.Context(), in.Limits)
+	if err != nil {
 		return err
 	}
 	var from *netip.Prefix
@@ -306,15 +328,18 @@ func (p *Panel) handleInvite(w http.ResponseWriter, r *http.Request, s *session)
 		}
 		res, err := tx.Exec("INSERT INTO invites(hash,email,role,totp,by,created_at,expires_at) VALUES(?,?,?,?,?,?,?)",
 			hashOf(tok), in.Email, in.Role, p.vault.seal(string(random(20)), "invite"), s.Name, now(), time.Now().Add(inviteLife).Unix())
-		if err != nil || from == nil {
+		if err != nil {
 			return err
 		}
 		id, _ := res.LastInsertId()
+		if err := saveLimits(tx, "invites", "invite_id", id, in.Limits); err != nil || from == nil {
+			return err
+		}
 		return allowAddress(r.Context(), tx, *from, in.Email, s.Name, id)
 	}); err != nil {
 		return err
 	}
-	detail := "as " + in.Role
+	detail := "as " + in.Role + ", " + reach
 	if from != nil {
 		detail += ", from " + from.String()
 	}
@@ -415,7 +440,7 @@ func (p *Panel) handleJoin(w http.ResponseWriter, r *http.Request) error {
 		if n > 0 {
 			return userErr(http.StatusConflict, "Somebody in the team has that name already. Add your last name.")
 		}
-		res, err := tx.Exec(`INSERT INTO users(email,name,role,password,totp,totp_step,created_at) SELECT email,?,role,?,?,?,? FROM invites WHERE id=?`,
+		res, err := tx.Exec(`INSERT INTO users(email,name,role,limited,password,totp,totp_step,created_at) SELECT email,?,role,limited,?,?,?,? FROM invites WHERE id=?`,
 			in.Name, hash, p.vault.seal(string(v.totp), "totp"), step, now(), v.id)
 		if err != nil {
 			return err
@@ -424,6 +449,9 @@ func (p *Panel) handleJoin(w http.ResponseWriter, r *http.Request) error {
 			return userErr(http.StatusConflict, "This invitation was just used or taken back.")
 		}
 		id, _ = res.LastInsertId()
+		if _, err := tx.Exec("UPDATE limits SET user_id=?,invite_id=NULL WHERE invite_id=?", id, v.id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("UPDATE allowed SET user_id=?,invite_id=NULL WHERE invite_id=?", id, v.id); err != nil {
 			return err
 		}
@@ -438,7 +466,7 @@ func (p *Panel) handleJoin(w http.ResponseWriter, r *http.Request) error {
 
 func (p *Panel) member(ctx context.Context, id int64) (*User, error) {
 	var u User
-	err := p.db.QueryRowContext(ctx, "SELECT id,email,name,role FROM users WHERE id=?", id).Scan(&u.ID, &u.Email, &u.Name, &u.Role)
+	err := p.db.QueryRowContext(ctx, "SELECT id,email,name,role,limited FROM users WHERE id=?", id).Scan(&u.ID, &u.Email, &u.Name, &u.Role, &u.Limited)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -450,11 +478,22 @@ func (p *Panel) handleRole(w http.ResponseWriter, r *http.Request, s *session) e
 	if err != nil {
 		return err
 	}
-	in, err := decode[struct{ Role, Code string }](r)
+	in, err := decode[struct {
+		Role, Code string
+		Limits     *Limits
+		Everything bool // has to be said, so leaving the limits out can't open the rest
+	}](r)
 	if err != nil {
 		return err
 	}
 	if err := canInvite(in.Role); err != nil {
+		return err
+	}
+	if (in.Limits == nil) != in.Everything {
+		return userErr(400, "Say what they can reach: everything, or which servers and products.")
+	}
+	reach, err := p.checkLimits(r.Context(), in.Limits)
+	if err != nil {
 		return err
 	}
 	u, err := p.member(r.Context(), id)
@@ -467,10 +506,15 @@ func (p *Panel) handleRole(w http.ResponseWriter, r *http.Request, s *session) e
 	if err := p.check2FA(r, s, in.Code); err != nil {
 		return err
 	}
-	if _, err := p.db.ExecContext(r.Context(), "UPDATE users SET role=? WHERE id=? AND role<>'owner'", in.Role, id); err != nil {
+	if err := p.inTx(r.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE users SET role=? WHERE id=? AND role<>'owner'", in.Role, id); err != nil {
+			return err
+		}
+		return saveLimits(tx, "users", "user_id", id, in.Limits)
+	}); err != nil {
 		return err
 	}
-	p.log(r, s, "team.role", u.Name, u.Role+" to "+in.Role)
+	p.log(r, s, "team.role", u.Name, u.Role+" to "+in.Role+", "+reach)
 	return reply(w, nil)
 }
 
