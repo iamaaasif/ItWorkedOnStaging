@@ -227,6 +227,17 @@ If the agent is killed or the server loses power during a deploy, the release th
 
 Files that must survive a deploy, such as uploads, belong in `shared/`.
 
+## Apps that were there before
+
+The tab "Node.js and services" of a server lists what runs under PM2, for every user who has one, and your own systemd services. The panel leaves them where they are.
+
+- Restart, start and stop. Stopping asks for the app's name first. "Reload" shows for an app in PM2's cluster mode, which then keeps answering, and for a service that has a reload of its own. After each the panel waits a few seconds and says so if the app doesn't stay up.
+- Logs, live and as a download. "Empty the log" does what `pm2 flush` does for one app, after a second confirmation. Services that log to the server's journal have nothing to empty: the journal is one for all of them.
+- Updates: an owner or admin saves the folder, the commands (the panel suggests them, such as `git pull --ff-only`, `npm ci`, `npm run build`), what to do after and a health check, with a 2FA code. Developers can then press Update. The commands run as whoever owns the folder. If something fails in a Git folder, the commit from before comes back, unless a file that somebody changed on the server is in the way.
+- The agent talks to PM2 over its own socket. It never starts a PM2, and `pm2 list` over SSH shows the same.
+
+On a watch-only server you can look at them and read the logs, nothing more. Apps in Docker are on the Docker tab.
+
 ## Looking into databases
 
 The Databases tab of a server shows PostgreSQL, MySQL, MariaDB and MongoDB that run directly on it, whoever installed them. Those in Docker are on the Docker tab. It is for the owner and admins, only reads, and works on a watch-only server.
@@ -275,7 +286,8 @@ If a rollback fails or the agent restarts during a release, the agent checks the
 - Going back changes containers only. What a migration did to the database stays.
 - Env vars are the lines of the app's own `.env`, and only there. If the app doesn't come up with a change, the file is put back. The same goes for the compose file.
 - A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
-- Volumes are never deleted, and old images stay until you run `docker image prune` yourself.
+- Volumes are never deleted, and old images stay until somebody removes them.
+- "Look for old images" on the Docker tab lists every image, its size and why it stays. "Remove old images" shows what goes and asks for the server's name first. These always stay: images of a container, also a stopped one; the last 5 versions of each app that the panel can go back to; the 2 versions before the one in use, for apps that something else deploys; and newer versions that nothing runs yet. An image that didn't come from a registry can't be downloaded again, so removing one takes a 2FA code too. What building images left behind goes with them. Volumes and containers are never touched.
 - A registry login is kept by Docker in root's home, as `docker login` does.
 - Docker opens published ports past the firewall. Write `127.0.0.1:4000:4000` for one that only the server itself should reach.
 

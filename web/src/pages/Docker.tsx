@@ -1,6 +1,6 @@
 import { appState, tone } from '../dockerState'
 import { useEffect, useRef, useState } from 'react'
-import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
+import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerImages, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
 import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useAdmin, useShell } from '../ui'
 import { BackupsPage } from './Backups'
 import { ServerDatabases } from './Browse'
@@ -42,10 +42,31 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
         <Containers list={list.others} base={`${base}/-`} watching={watching} reload={reload} onLog={setLog} onStop={(c) => destroy('docker.stop', `${s.id}::${c.name}`, reload)} />
       </Panel>}
       {db && list.others.length > 0 && <ServerDatabases docker base={`${base}/-`} server={s.name} watching={watching} />}
+      <Images s={s} watching={watching} />
       {log && <Modal title={`Log of ${log}`} onClose={() => setLog('')} wide><LiveLog url={`/api${base}/-/logs?target=${encodeURIComponent(log)}`} /></Modal>}
       {open === 'new' && <NewDocker s={s} base={base} onClose={() => setOpen('')} />}
       {open === 'login' && <Login base={base} name={s.name} onClose={() => setOpen('')} />}
     </>
+  )
+}
+
+function Images({ s, watching }: { s: Server; watching: boolean }) {
+  const { destroy } = useShell()
+  const admin = useAdmin()
+  const [open, setOpen] = useState(false)
+  const { data, error, reload } = useData<DockerImages>(open ? `/servers/${s.id}/docker-images` : '', ['job'])
+  const old = data?.images.filter((x) => !x.keep) ?? []
+  const kept = data?.images.filter((x) => x.keep) ?? []
+  return (
+    <Panel title="Images" side={open && data && admin && (old.length > 0 || data.cache > 0) && <button className="btn sm dan" disabled={watching} onClick={() => destroy('docker.images', s.id, reload)}>Remove old images…</button>}>
+      {!open ? <div className="pad row between"><span className="grow mu" style={{ minWidth: 220 }}>Every deploy leaves the images of the version before on the disk.</span><button className="btn" onClick={() => setOpen(true)}>Look for old images</button></div>
+        : !data ? <Loading error={error} retry={reload} /> : <>
+          <p className="pad mu">{old.length ? `${old.length} of ${data.images.length} images can go, up to ${bytes(old.reduce((n, x) => n + x.bytes, 0))}. Images share parts, so less may come free.` : 'Every image is in use or kept for going back.'}{data.cache > 0 && ` Building images here left ${bytes(data.cache)} more.`}</p>
+          {data.images.length > 0 && <div className="scroll"><table style={{ minWidth: 620 }}><thead><tr><th>Image</th><th>Size</th><th>Built</th><th /></tr></thead><tbody>{[...old, ...kept].map((x) => (
+            <tr key={x.id}><td className="mono wrap">{x.names.join(', ') || x.id.replace('sha256:', '').slice(0, 12)}</td><td className="sm">{bytes(x.bytes)}</td><td className="sm">{ago(x.at)}</td><td className="sm mu">{x.keep || <Tone level="wa">Can go</Tone>}{!x.keep && x.local && <div>Not from a registry</div>}</td></tr>
+          ))}</tbody></table></div>}
+        </>}
+    </Panel>
   )
 }
 

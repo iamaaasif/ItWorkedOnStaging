@@ -152,7 +152,9 @@ systemd-run -q --collect --unit=mongo-locked -p User=mongodb /usr/local/bin/mong
 runuser -u postgres -- psql -qXc "DROP DATABASE IF EXISTS crm" -c "DROP ROLE IF EXISTS app" -c "CREATE ROLE app LOGIN PASSWORD 'app-pw'" -c "CREATE DATABASE crm OWNER app"
 runuser -u postgres -- psql -qX crm -c "CREATE TABLE people(id int primary key, name text)" -c "INSERT INTO people VALUES (1,'Ann'),(2,'Bob')" -c "ALTER TABLE people OWNER TO app"
 mariadb -e "DROP DATABASE IF EXISTS blog; CREATE DATABASE blog; CREATE TABLE blog.posts(id int primary key, body text); CREATE TABLE blog.odd(x int); INSERT INTO blog.posts VALUES (1,'a'),(2,'b')"`)
-	t.Cleanup(func() { b.sh("systemctl stop mongod mongo-locked; pg_dropcluster --stop $(ls /etc/postgresql | head -1) second") })
+	t.Cleanup(func() {
+		b.sh("systemctl stop mongod mongo-locked; pg_dropcluster --stop $(ls /etc/postgresql | head -1) second")
+	})
 	const pg, pg2, my, open, locked = "pg:/var/run/postgresql/.s.PGSQL.5432", "pg:/var/run/postgresql/.s.PGSQL.5433", "mysql:/run/mysqld/mysqld.sock", "mongo:27017", "mongo:27018"
 	list := func(logins map[string]*wire.DBLogin) map[string]wire.DockerDBServer {
 		var l []wire.DockerDBServer
@@ -163,7 +165,10 @@ mariadb -e "DROP DATABASE IF EXISTS blog; CREATE DATABASE blog; CREATE TABLE blo
 		}
 		return out
 	}
-	b.soon("all of them", func() bool { l := list(nil); return l[open].Problem == "" && l[open].Container != "" && l[locked].Locked })
+	b.soon("all of them", func() bool {
+		l := list(nil)
+		return l[open].Problem == "" && l[open].Container != "" && l[locked].Locked
+	})
 	l := list(nil)
 	if len(l) != 5 || l[pg].Problem != "" || l[pg2].Problem != "" || l[my].Problem != "" || l[pg].Databases[0].Name != "crm" || !strings.Contains(l[my].Version, "Maria") || l[open].Version == "" {
 		t.Fatalf("%+v", l)

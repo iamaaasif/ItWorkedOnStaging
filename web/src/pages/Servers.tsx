@@ -5,6 +5,7 @@ import { AppTable } from './Apps'
 import { ServerTable, serverTone } from './Overview'
 import { ServerDatabases } from './Browse'
 import { DockerTab } from './Docker'
+import { RunningTab } from './Running'
 import { CyberTab } from './CyberPanel'
 import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
 
@@ -81,7 +82,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
   if (!data) return <Loading error={error} retry={reload} />
   const s = data.server, m = s.online ? s.metrics : null, h = data.history
   const watching = s.hello.mode === 'watch'
-  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here'], ['docker', 'Docker'], ...(admin ? [['databases', 'Databases']] : []), ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
+  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['running', 'Node.js and services'], ['existing', 'Already here'], ['docker', 'Docker'], ...(admin ? [['databases', 'Databases']] : []), ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
   const stat = (label: string, value: string, list: number[], max: number) => (
     <div className="pn stat">{label}<b style={{ fontSize: 20 }}>{value}</b><Spark list={list} max={max} /></div>
   )
@@ -102,6 +103,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
       {tabs.length > 1 && <nav className="tabs" aria-label="Server sections">{tabs.map(([k, l]) => <Link key={k} href={`/servers/${id}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>}
       {s.online && tab === 'setup' && <SetupTab s={s} watching={watching} />}
       {s.online && tab === 'protection' && <GuardTab s={s} watching={watching} />}
+      {s.online && tab === 'running' && <RunningTab s={s} watching={watching} />}
       {s.online && tab === 'existing' && <SurveyTab s={s} />}
       {s.online && admin && tab === 'databases' && <ServerDatabases base={`/servers/${s.id}`} server={s.name} watching={watching} />}
       {s.online && tab === 'docker' && <DockerTab s={s} watching={watching} />}

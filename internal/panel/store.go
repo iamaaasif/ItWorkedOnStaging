@@ -39,8 +39,11 @@ var schema6 string
 //go:embed schema7.sql
 var schema7 string
 
+//go:embed schema8.sql
+var schema8 string
+
 // migrations run in order, once each. Only ever append.
-var migrations = []string{schema, schema2, schema3, schema4, schema5, schema6, schema7}
+var migrations = []string{schema, schema2, schema3, schema4, schema5, schema6, schema7, schema8}
 
 func openDB(file string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", "file:"+file+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_txlock=immediate")

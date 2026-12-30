@@ -91,6 +91,12 @@ export interface Survey {
 }
 export interface DockerContainer { id: string; name: string; service: string; image: string; state: string; health: string; status: string; ports: number[] | null; memory: number }
 export interface DockerList { docker: string; compose: boolean; apps: { project: string; dir?: string; containers: DockerContainer[] }[]; others: DockerContainer[] }
+export interface RunSpec { dir: string; commands: string[]; after: '' | 'restart' | 'reload'; health: string; healthSecs: number }
+export interface RunApp {
+  runner: 'pm2' | 'systemd'; home: string; name: string; user: string; dir: string; start: string; state: 'running' | 'starting' | 'stopped' | 'failed'; count: number; reload: boolean
+  restarts: number; since: number; memory: number; ports: number[] | null; repo: string; branch: string; logFiles: boolean; logBytes: number; suggest: string[]; spec: RunSpec | null
+}
+export interface DockerImages { images: { id: string; names: string[]; bytes: number; at: number; used: boolean; keep: string; local: boolean }[]; cache: number }
 export interface DockerSpec { project: string; dir: string; files: string[]; versionVar: string; vars: { key: string; value: string }[]; migrate?: string; health?: string; healthSecs: number; script?: string; back?: string }
 export interface DockerApp { id: number; serverId: string; server: string; project: string; productId: number; product: string; environment: Env; spec: DockerSpec }
 export interface DockerInfo {

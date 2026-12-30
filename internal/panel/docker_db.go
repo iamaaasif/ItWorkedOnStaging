@@ -24,11 +24,15 @@ func (p *Panel) dockerRead(r *http.Request, s *session, op string, in, out any) 
 	if err != nil {
 		return nil, err
 	}
-	err = p.within(r.Context(), waitQuery, sv.ID, op, in, out)
+	return sv, tooOld(sv, p.within(r.Context(), waitQuery, sv.ID, op, in, out))
+}
+
+// tooOld replaces what an agent says about an operation it doesn't know.
+func tooOld(sv *Server, err error) error {
 	if err != nil && (strings.Contains(err.Error(), "watch-only") || strings.Contains(err.Error(), "doesn't know the operation")) {
-		err = userErr(http.StatusConflict, "The agent on "+sv.Name+" is too old for this. Press Update agent on the server's page; that changes nothing else there.")
+		return userErr(http.StatusConflict, "The agent on "+sv.Name+" is too old for this. Press Update agent on the server's page; that changes nothing else there.")
 	}
-	return sv, err
+	return err
 }
 
 // dockerProject is the app in the address. A dash stands for the containers

@@ -341,6 +341,23 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.DockerDBRows) (any, error) { return dockerDBRows(ctx, r) })
 	case wire.OpDockerDBQuery:
 		return into(body, func(r wire.DockerDBSQL) (any, error) { return dockerDBQuery(ctx, r) })
+	case wire.OpRunList:
+		return a.runApps(ctx)
+	case wire.OpRunLogs:
+		return into(body, func(r wire.RunRef) (any, error) { return nil, a.runLogs(ctx, r, emit) })
+	case wire.OpRunLogZip:
+		return into(body, func(r wire.RunRef) (any, error) { return nil, a.runLogZip(ctx, r, emitter(emit)) })
+	case wire.OpRunLogDrop:
+		return into(body, func(r wire.RunRef) (any, error) { return nil, a.runLogEmpty(ctx, r) })
+	case wire.OpRunAction:
+		return into(body, func(r wire.RunAction) (any, error) { return nil, a.runAction(ctx, r) })
+	case wire.OpRunUpdate:
+		return into(body, func(r wire.RunUpdate) (any, error) { return nil, a.runUpdate(ctx, r, emit) })
+
+	case wire.OpDockerImages:
+		return a.dockerImages(ctx)
+	case wire.OpDockerClean:
+		return into(body, func(r wire.DockerClean) (any, error) { return a.dockerClean(ctx, r, emit) })
 	case wire.OpDockerAction:
 		return into(body, func(r wire.DockerAction) (any, error) { return nil, a.dockerAction(ctx, r) })
 	case wire.OpDockerDeploy:
