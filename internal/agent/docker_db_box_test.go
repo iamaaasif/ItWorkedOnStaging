@@ -156,7 +156,7 @@ INSERT INTO notes SELECT lpad(i::text, 4, '0'), CASE WHEN i=1 THEN repeat('é', 
 		})
 		b.refused(wire.OpDockerDBQuery, wire.DockerDBSQL{On: on, SQL: "SELECT sum(sha2(concat(a.column_name,b.column_name,c.column_name),256)) FROM information_schema.columns a, information_schema.columns b, information_schema.columns c"}, "10 seconds")
 		// The session itself is read-only, for either kind of table.
-		_, err := inContainerDB(context.Background(), on, sessionWrites)
+		_, err := inDB(context.Background(), on, looking[any]{sql: sessionWrites})
 		if err != nil {
 			t.Fatalf("%s: %v", n, err)
 		}

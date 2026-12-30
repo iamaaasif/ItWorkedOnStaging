@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
 import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useAdmin, useShell } from '../ui'
 import { BackupsPage } from './Backups'
-import { DockerDatabases } from './Browse'
+import { ServerDatabases } from './Browse'
 import { EnvBackup } from './EnvBackup'
 import { parseEnv } from './EnvEditor'
 
@@ -41,7 +41,7 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
       {list.others.length > 0 && <Panel title="Other containers" side={<><span className="mu sm">Started without a compose file</span>{admin && <button className="btn sm" aria-expanded={db} onClick={() => setDB(!db)}>{db ? 'Hide databases' : 'Databases'}</button>}</>}>
         <Containers list={list.others} base={`${base}/-`} watching={watching} reload={reload} onLog={setLog} onStop={(c) => destroy('docker.stop', `${s.id}::${c.name}`, reload)} />
       </Panel>}
-      {db && list.others.length > 0 && <DockerDatabases base={`${base}/-`} server={s.name} watching={watching} />}
+      {db && list.others.length > 0 && <ServerDatabases docker base={`${base}/-`} server={s.name} watching={watching} />}
       {log && <Modal title={`Log of ${log}`} onClose={() => setLog('')} wide><LiveLog url={`/api${base}/-/logs?target=${encodeURIComponent(log)}`} /></Modal>}
       {open === 'new' && <NewDocker s={s} base={base} onClose={() => setOpen('')} />}
       {open === 'login' && <Login base={base} name={s.name} onClose={() => setOpen('')} />}
@@ -103,7 +103,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       </>}
       {tab === 'logs' && <Panel title="Logs" side={<select className="inp" aria-label="Container" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">All containers</option>{info.containers.map((c) => <option key={c.id} value={c.service || c.name}>{c.service || c.name}</option>)}</select>}>
         <LiveLog key={target} url={`/api${base}/logs?target=${encodeURIComponent(target)}`} /></Panel>}
-      {tab === 'db' && <DockerDatabases base={base} server={s.name} watching={watching} />}
+      {tab === 'db' && <ServerDatabases docker base={base} server={s.name} watching={watching} />}
       {tab === 'env' && <EnvFile base={base} server={sid} project={project} watching={watching || !admin} />}
       {tab === 'file' && <ComposeFile base={base} watching={watching} />}
       {tab === 'settings' && (info.problem && !app ? <div className="empty">The compose file has to work first.</div> : <Settings key={JSON.stringify(app)} base={base} info={info} app={app} onSaved={reload} />)}

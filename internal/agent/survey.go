@@ -88,6 +88,11 @@ func (a *Agent) survey(ctx context.Context) *wire.Survey {
 		}
 	}
 	s.Databases = append(slices.DeleteFunc(mysqlDirs("/var/lib/mysql"), func(d wire.FoundDB) bool { return ours[d.Name] }), postgresDBs(ctx)...)
+	for _, p := range hostPlaces(ctx) { // its names need a login
+		if p.engine == "mongo" {
+			s.Databases = append(s.Databases, wire.FoundDB{Engine: "mongo", Name: p.service, Bytes: dirSize("/var/lib/mongodb")})
+		}
+	}
 	if m := a.foundMail(ctx); m != nil {
 		s.Mail = m
 	}

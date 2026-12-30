@@ -45,6 +45,7 @@ type DBRows struct {
 	Desc   bool   `json:"desc,omitempty"`
 	Column string `json:"column,omitempty"` // keep rows where this column contains Find
 	Find   string `json:"find,omitempty"`
+	Filter string `json:"filter,omitempty"` // MongoDB: which documents, in its own query language
 }
 
 type DBSQL struct {
