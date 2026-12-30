@@ -67,7 +67,7 @@ export function ServerDatabases({ base, server, watching, docker }: { base: stri
         {!data.length && <div className="empty">{docker ? 'No PostgreSQL, MySQL, MariaDB or MongoDB container was found here.' : "No PostgreSQL, MySQL, MariaDB or MongoDB runs directly on this server. Databases in Docker are on the Docker tab."}</div>}
         {!!data.length && <p className="mu sm pad">{watching ? `Looking changes nothing on ${server}, so it works while the server is watch-only. Backups and changes need Allow changes on its page. ` : ''}A query is stopped after 10 seconds, and what you open is kept in the activity log.</p>}
       </Panel>
-      {on && !watching && <div className="row"><button className="btn sm" aria-pressed={!backups} onClick={() => setBackups(null)}>{mongo ? 'Collections' : 'Tables'} of {on.d.name}</button><button className="btn sm" aria-pressed={!!backups} onClick={() => attempt(async () => setBackups(await own()))}>Backups of {on.d.name}</button></div>}
+      {on && !watching && <div className="row"><button className={`btn sm ${backups ? '' : 'pri'}`} aria-pressed={!backups} onClick={() => setBackups(null)}>{mongo ? 'Collections' : 'Tables'} of {on.d.name}</button><button className={`btn sm ${backups ? 'pri' : ''}`} aria-pressed={!!backups} onClick={() => attempt(async () => setBackups(await own()))}>Backups of {on.d.name}</button></div>}
       {backups && <BackupsPage key={backups.id} db={backups} />}
       {on && !backups && <Tables key={on.key} src={{
         base: `${base}/db`, query: new URLSearchParams({ container: on.s.container, name: on.d.name }).toString(), label: `${on.d.name} in ${on.s.service || on.s.container}`,
@@ -255,7 +255,7 @@ function Query({ src, onChanged }: { src: Source; onChanged: () => void }) {
       <div className="pad col">
         <div className="row"><button className="btn pri" disabled={act.busy || !sql.trim()} onClick={() => act.run(async () => { setR(null); setR(await post<Result>(`${src.base}/query?${src.query}`, { sql })) })}>{act.busy ? 'Running…' : 'Run (read only)'}</button>
           {src.change ? <><button className="btn dan" disabled={!sql.trim()} onClick={() => act.run(async () => { const [kind, target] = await src.change!(sql); destroy(kind, target, onChanged) })}>Run as a change…</button>
-            <span className="mu sm">A change is confirmed in two steps and backed up first. DROP, TRUNCATE, DELETE and UPDATE show how many rows they hit, and don't run on a protected app.</span></>
+            <span className="mu sm">A change is confirmed in two steps and backed up first. DROP, TRUNCATE, DELETE and UPDATE show how many rows they hit{src.query ? '' : ", and don't run on a protected app"}.</span></>
             : <span className="mu sm">SELECT, WITH, SHOW and EXPLAIN work here. To run SQL that changes something, press Allow changes on the server's page first.</span>}</div>
         <Err text={act.error} />
       </div>

@@ -151,6 +151,32 @@ func TestRunning(t *testing.T) {
 		t.Fatalf("%+v", x)
 	}
 	b.must(wire.OpRunLogDrop, site.RunRef, nil)
+	// One that root writes into a folder of the app's user, who can put a link
+	// there while somebody reads it.
+	b.sh(`echo top-secret > /root/hidden; runuser -u ann -- mkdir -p /home/ann/own; sed -i 's|^StandardOutput=.*|StandardOutput=append:/home/ann/own/site.log|' /etc/systemd/system/oldsite.service && systemctl daemon-reload && systemctl restart oldsite && sleep 1`)
+	if !strings.Contains(unzip(site.RunRef)["site.log"], "site up") {
+		t.Fatal("the log isn't in the download")
+	}
+	go func() {
+		time.Sleep(700 * time.Millisecond)
+		b.sh(`runuser -u ann -- bash -c 'mv /home/ann/own/site.log /home/ann/own/was; ln -s /root/hidden /home/ann/own/site.log'`)
+	}()
+	if s := logs(site.RunRef); !strings.Contains(s, "site up") || strings.Contains(s, "top-secret") {
+		t.Fatal(s)
+	}
+	b.sh("sleep 1")
+	swapped := runLog{"/home/ann/own/site.log", "root"}
+	if _, _, err := swapped.reader(context.Background(), "cat"); err == nil {
+		t.Fatal("a link was opened")
+	}
+	if swapped.empty(context.Background()) == nil || b.sh("cat /root/hidden") != "top-secret" {
+		t.Fatal("emptied a file of root")
+	}
+	b.sh(`runuser -u ann -- mv -f /home/ann/own/was /home/ann/own/site.log`)
+	b.must(wire.OpRunLogDrop, site.RunRef, nil)
+	if n := find("oldsite").LogBytes; n != 0 {
+		t.Fatalf("%d bytes left", n)
+	}
 
 	// --- updates
 	push := func(v string) {

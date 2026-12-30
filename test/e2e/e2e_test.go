@@ -187,6 +187,18 @@ func (e *env) live() map[string]any {
 	return m
 }
 
+// hold keeps the panel up to look around in a browser, if IWOS_KEEP names a
+// folder, until somebody creates a file named stop there.
+func (e *env) hold() {
+	if os.Getenv("IWOS_KEEP") == "" {
+		return
+	}
+	e.Logf("panel is up at %s, data in %s", e.base, e.data)
+	for !exists(filepath.Join(e.data, "stop")) {
+		time.Sleep(time.Second)
+	}
+}
+
 func eventually(t *testing.T, what string, fn func() bool) {
 	t.Helper()
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
@@ -283,7 +295,6 @@ func TestEverything(t *testing.T) {
 	host := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}", box)
 
 	e, start, stop := launch(t, host, box, "IWOS_DO_API="+fakeDO(t))
-	data := e.data
 
 	// --- attach the server with the real install command
 	add := e.ok("POST", "/api/servers", map[string]string{"name": "box-1"})
@@ -515,11 +526,8 @@ func TestEverything(t *testing.T) {
 	e.ok("POST", "/api/do/apps/a-1/rollback", map[string]string{"deployment": "d-1"})
 	e.refused("POST", "/api/do/apps/a-1/rollback", map[string]string{"deployment": "d-0"}, "too old")
 
-	if os.Getenv("IWOS_KEEP") != "" { // hold everything up to look around, until someone creates a file named stop in the data folder
-		t.Logf("panel is up at %s, data in %s", e.base, data)
-		for !exists(filepath.Join(data, "stop")) {
-			time.Sleep(time.Second)
-		}
+	if os.Getenv("IWOS_KEEP") != "" { // hold everything up to look around
+		e.hold()
 		return
 	}
 

@@ -84,6 +84,7 @@ func TestExisting(t *testing.T) {
 	e.ok("PUT", running+q, map[string]any{"spec": spec, "code": e.code()})
 	e.mustJob(e.ok("POST", running+"/update"+q, nil))
 	e.ownDatabases(host, srv, sid)
+	e.around(host, srv, sid)
 }
 
 // ownDatabases backs up, changes and restores databases that the panel didn't
@@ -217,4 +218,47 @@ func (e *env) refusedPreview(kind, target, want string) {
 	if s, _ := p["preview"].(map[string]any)["block"].(string); !strings.Contains(s, want) {
 		e.Fatalf("%s isn't blocked: %v", kind, p)
 	}
+}
+
+// around tries what looks at a server without changing it: its files, how busy
+// it was, its slow queries, and sites from outside.
+func (e *env) around(host, srv, sid string) {
+	e.Helper()
+	t := e.T
+	files := "/api/servers/" + sid + "/files"
+	in(t, srv, `mkdir -p /srv/shop/img; echo 'hello from the shop' > /srv/shop/readme.txt; head -c 3000000 /dev/urandom > /srv/shop/img/big.bin; ln -sfn /etc/shadow /srv/shop/shadow`)
+	at := func(kind, path string) string { return files + kind + "?" + url.Values{"path": {path}}.Encode() }
+	if c, b := e.req("GET", at("", "/srv/shop"), nil); c != 200 || !strings.Contains(string(b), "readme.txt") {
+		t.Fatal(c, string(b))
+	}
+	e.ok("POST", "/api/elevate", map[string]string{"code": e.code()})
+	if c, b := e.req("GET", at("/read", "/srv/shop/readme.txt"), nil); c != 200 || !strings.Contains(string(b), "aGVsbG8gZnJvbSB0aGUgc2hvcAo=") {
+		t.Fatal(c, string(b))
+	}
+	for _, p := range []string{"/srv/shop/shadow", "/etc/shadow", "/proc/1/environ", "/var/lib/iwos/../../../etc/shadow"} {
+		for _, k := range []string{"/read", "/download"} {
+			if c, b := e.req("GET", at(k, p), nil); c < 400 || strings.Contains(string(b), "root:") {
+				t.Errorf("%s %s: %d %.80s", k, p, c, b)
+			}
+		}
+	}
+	if c, b := e.req("GET", at("/zip", "/srv/shop"), nil); c != 200 || len(b) < 3000000 || strings.Contains(string(b), "root:") || !strings.Contains(string(b), "readme.txt") {
+		t.Fatal(c, len(b))
+	}
+	const pg = "pg:/var/run/postgresql/.s.PGSQL.5432"
+	if v := e.ok("GET", "/api/servers/"+sid+"/db/slow?"+url.Values{"container": {pg}, "name": {"crm"}}.Encode(), nil); !strings.Contains(v["missing"].(string), "shared_preload_libraries") {
+		t.Fatalf("%v", v)
+	}
+	if v := e.ok("GET", "/api/servers/"+sid+"/usage?range=day", nil); v["points"] == nil {
+		t.Fatalf("%v", v)
+	}
+	in(t, srv, `mkdir -p /srv/site; echo 'All is well' > /srv/site/index.html; systemd-run -q --unit=site8099 -p WorkingDirectory=/srv/site python3 -m http.server 8099`)
+	ip := docker(t, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", srv)
+	e.ok("POST", "/api/checks", map[string]any{"urls": []string{"http://" + ip + ":8099/"}, "every": 60, "want": "All is well"})
+	state := func() map[string]any { return e.list("/api/checks")[0] }
+	eventually(t, "the site to be up", func() bool { return state()["lastAt"].(float64) > 0 && state()["error"] == "" })
+	in(t, srv, "systemctl stop site8099")
+	e.ok("PUT", "/api/checks/1", map[string]any{"every": 60, "want": "All is well"}) // look at once
+	eventually(t, "the site to fail", func() bool { return strings.Contains(state()["error"].(string), "refused") })
+	e.hold()
 }

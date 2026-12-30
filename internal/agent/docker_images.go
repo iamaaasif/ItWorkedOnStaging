@@ -39,7 +39,13 @@ func splitImage(name string) (repo, tag string) {
 // sortImages gives each image its reason to stay. inUse has the image of each
 // container, running or not, by ID. versions are those that apps can go back to.
 func sortImages(l []imageInfo, inUse map[string]bool, versions map[string]bool) []wire.DockerImage {
-	slices.SortStableFunc(l, func(a, b imageInfo) int { return cmp.Compare(b.Created, a.Created) })
+	// Docker gives all of this in another order each time, and a list that
+	// changes between a preview and its confirmation is refused.
+	slices.SortFunc(l, func(a, b imageInfo) int { return cmp.Or(cmp.Compare(b.Created, a.Created), cmp.Compare(a.ID, b.ID)) })
+	for _, x := range l {
+		slices.Sort(x.RepoTags)
+		slices.Sort(x.RepoDigests)
+	}
 	used := map[string]int{} // how many older ones of a used name stay
 	for _, x := range l {
 		for _, n := range x.RepoTags {

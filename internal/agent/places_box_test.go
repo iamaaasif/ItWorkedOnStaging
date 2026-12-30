@@ -144,7 +144,7 @@ docker exec look-in sh -c 'echo in the volume > /data/v.txt; ln -s /root/host.tx
 			t.Errorf("%s: %q %v", p, got, err)
 		}
 	}
-	for _, p := range []string{"/stolen/agent.key", "/one.key", "/host/etc/shadow", "/host/var/lib/iwos-agent/agent.key", "/proc/1/environ", "/proc/1/root/etc/passwd", "/dev/zero"} {
+	for _, p := range []string{"/stolen/agent.key", "/one.key", "/host/etc/shadow", "/etc/shadow", "/host/var/lib/iwos-agent/agent.key", "/proc/1/environ", "/proc/1/root/etc/passwd", "/dev/zero"} {
 		if got, err := b.read(at(p)); err == nil {
 			t.Errorf("%s can be read: %.60q", p, got)
 		}

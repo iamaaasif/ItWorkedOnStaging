@@ -27,8 +27,8 @@ function ReachPick({ value, set }: { value: Limits | null; set: (l: Limits | nul
   return (
     <fieldset className="col" style={{ gap: 8 }}>
       <legend className="sm" style={{ paddingBottom: 6 }}>What they reach</legend>
-      <label className="row"><input type="radio" name="reach" checked={!value} onChange={() => set(null)} />Everything</label>
-      <label className="row"><input type="radio" name="reach" checked={!!value} onChange={() => set({ servers: [], products: [] })} />Only some servers and products</label>
+      <label className="check"><input type="radio" name="reach" checked={!value} onChange={() => set(null)} />Everything</label>
+      <label className="check"><input type="radio" name="reach" checked={!!value} onChange={() => set({ servers: [], products: [] })} />Only some servers and products</label>
       {value && <>
         <div className="picks">
           {servers?.map((s) => <Check key={s.id} on={value.servers.includes(s.id)} set={() => set({ ...value, servers: flip(value.servers, s.id) })}>{s.name} <span className="mu sm">server</span></Check>)}

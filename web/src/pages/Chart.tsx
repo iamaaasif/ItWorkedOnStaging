@@ -60,8 +60,9 @@ export function TimeChart({ title, at, step, from, to, lines, max, show }: { tit
   )
 }
 
-/** A round number that the values fit under. */
-export function roundUp(n: number) {
+/** A round number that the values fit under. With size, it is round in KB or MB. */
+export function roundUp(n: number, size = false): number {
+  if (size && n >= 1024) return 1024 * roundUp(n / 1024, true)
   if (n <= 0) return 1
   const p = 10 ** Math.floor(Math.log10(n))
   return [1, 2, 5, 10].find((m) => m * p >= n)! * p
@@ -76,7 +77,7 @@ export function UsageHistory({ id }: { id: string }) {
   const { data, error, reload } = useData<{ from: number; to: number; step: number; points: Point[] }>(`/servers/${id}/usage?range=${range}`)
   const p = data?.points ?? []
   const base = { at: p.map((q) => q.at), step: data?.step ?? 1, from: data?.from ?? 0, to: data?.to ?? 1 }
-  const net = roundUp(Math.max(1024, ...p.flatMap((q) => [q.netIn, q.netOut])))
+  const net = roundUp(Math.max(1024, ...p.flatMap((q) => [q.netIn, q.netOut])), true)
   const percent = (n: number) => `${Math.round(n)}%`
   return (
     <Panel title="Usage history" side={<div className="row">{RANGES.map(([k, l]) => <button key={k} className={`btn sm ${range === k ? 'pri' : ''}`} aria-pressed={range === k} onClick={() => setRange(k)}>{l}</button>)}<button className="btn sm" aria-pressed={table} onClick={() => setTable(!table)}>{table ? 'Charts' : 'Table'}</button></div>}>

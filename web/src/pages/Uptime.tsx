@@ -9,7 +9,8 @@ interface Spell { at: number; n: number; bad: number; ms: number; max: number }
 
 const up = (s: Share) => (!s.n ? 'no data' : s.bad ? `${(Math.floor((10000 * (s.n - s.bad)) / s.n) / 100).toFixed(2)}%` : '100%')
 const EVERY = [[60, 'Every minute'], [300, 'Every 5 minutes'], [900, 'Every 15 minutes'], [3600, 'Every hour']] as const
-const State = ({ c }: { c: SiteCheck }) => c.paused ? <Tone level="">Paused</Tone> : !c.lastAt ? <Tone level="run">Not looked yet</Tone> : c.down ? <Tone level="er">Down for {span(Date.now() / 1000 - c.downSince)}</Tone> : c.error ? <Tone level="wa">Looking again</Tone> : <Tone level="ok">Up</Tone>
+const lasted = (s: number) => (s < 60 ? 'under a minute' : span(s))
+const State = ({ c }: { c: SiteCheck }) => c.paused ? <Tone level="">Paused</Tone> : !c.lastAt ? <Tone level="run">Not looked yet</Tone> : c.down ? <Tone level="er">Down for {lasted(Date.now() / 1000 - c.downSince)}</Tone> : c.error ? <Tone level="wa">Looking again</Tone> : <Tone level="ok">Up</Tone>
 
 export function UptimePage() {
   const admin = useAdmin()
@@ -75,7 +76,7 @@ export function UptimeSite({ id }: { id: number }) {
   const c = data.check, h = data.hours, now = Math.floor(Date.now() / 1000)
   const day = (n: number) => { const t = now - (now % 86400) - (89 - n) * 86400; return { t, d: data.days.find((x) => x.at === t) } }
   const word = (d?: Spell) => (!d ? 'no data' : d.bad ? `${up(d)} up` : 'up all day')
-  const outageTime = (o: { since: number; until: number }) => { const s = (o.until || now) - o.since; return s < 60 ? 'under a minute' : span(s) }
+  const outageTime = (o: { since: number; until: number }) => lasted((o.until || now) - o.since)
   return (
     <>
       <div className="row between">

@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/iamaaasif/ItWorkedOnStaging/internal/wire"
 )
 
@@ -245,6 +247,95 @@ func (f runLog) as(ctx context.Context, name string, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, "runuser", append([]string{"-u", f.user, "--", name}, append(args, "--", f.path)...)...)
 }
 
+// held says that somebody besides the log's owner can put another file or a
+// link in its place, such as an app whose folder systemd logs into as root. Then
+// the name isn't used a second time: the log is opened once, without following
+// a link, and only what is open is read or emptied.
+func (f runLog) held() bool {
+	u, err := user.Lookup(f.user)
+	if err != nil {
+		return true
+	}
+	uid, _ := strconv.Atoi(u.Uid)
+	for dir := filepath.Dir(f.path); ; dir = filepath.Dir(dir) {
+		in, err := os.Lstat(dir)
+		if err != nil {
+			return true
+		}
+		if in.Mode()&os.ModeSymlink == 0 {
+			st := in.Sys().(*syscall.Stat_t)
+			if o := int(st.Uid); o != 0 && o != uid {
+				return true
+			}
+			open := uint32(0o022)
+			if dir == "/var/log" { // the log service's group
+				open = 0o002
+			}
+			if st.Mode&open != 0 && st.Mode&syscall.S_ISVTX == 0 {
+				return true
+			}
+		} else if filepath.Dir(dir) != "/" { // a link such as /data to a disk is fine
+			return true
+		}
+		if dir == "/" {
+			return false
+		}
+	}
+}
+
+func (f runLog) open(flags uint64) (*os.File, error) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, f.path, &unix.OpenHow{Flags: flags | unix.O_NONBLOCK | unix.O_NOCTTY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS})
+	if err != nil {
+		return nil, plainErr(err)
+	}
+	h := os.NewFile(uintptr(fd), f.path)
+	in, err := h.Stat()
+	if err == nil && (!in.Mode().IsRegular() || in.Sys().(*syscall.Stat_t).Nlink != 1) {
+		err = errNoFile
+	}
+	if err == nil {
+		// It has to be the owner's still: a file of somebody else is no log of theirs.
+		var u *user.User
+		if u, err = user.LookupId(strconv.Itoa(int(in.Sys().(*syscall.Stat_t).Uid))); err == nil && u.Username != f.user {
+			err = errNoFile
+		}
+	}
+	if err != nil {
+		h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
+// reader runs a program that reads the log, given as its last argument.
+func (f runLog) reader(ctx context.Context, name string, args ...string) (*exec.Cmd, func(), error) {
+	if !f.held() {
+		return f.as(ctx, name, args...), func() {}, nil
+	}
+	h, err := f.open(unix.O_RDONLY)
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd := exec.CommandContext(ctx, name, append(args, "-")...)
+	cmd.Stdin = h
+	return cmd, func() { h.Close() }, nil
+}
+
+func (f runLog) empty(ctx context.Context) error {
+	if f.held() {
+		h, err := f.open(unix.O_WRONLY)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		return h.Truncate(0)
+	}
+	if out, err := f.as(ctx, "truncate", "-c", "-s", "0").CombinedOutput(); err != nil {
+		return errors.New(first(strings.TrimSpace(string(out)), err.Error()))
+	}
+	return nil
+}
+
 func (a *Agent) runLogs(ctx context.Context, r wire.RunRef, emit func(any) error) error {
 	fs, err := a.runLogFiles(ctx, r)
 	if err != nil {
@@ -255,12 +346,21 @@ func (a *Agent) runLogs(ctx context.Context, r wire.RunRef, emit func(any) error
 	var mu sync.Mutex
 	for _, f := range fs {
 		wg.Go(func() {
+			follow := "-F"
+			if f.held() { // by what is open, as the name can't be trusted
+				follow = "-f"
+			}
+			cmd, done, err := f.reader(ctx, "tail", "-q", "-n", strconv.Itoa(max(50, 300/len(fs))), follow)
+			if err != nil {
+				return
+			}
+			defer done()
 			// Not an error when it ends: the other files may still have something.
 			_ = streamCmd(ctx, func(l string) {
 				mu.Lock()
 				defer mu.Unlock()
 				line(l)
-			}, f.as(ctx, "tail", "-q", "-n", strconv.Itoa(max(50, 300/len(fs))), "-F"))
+			}, cmd)
 		})
 	}
 	wg.Wait()
@@ -295,7 +395,13 @@ func (a *Agent) runLogZip(ctx context.Context, r wire.RunRef, w io.Writer) error
 		if used[name]++; used[name] > 1 {
 			name = strconv.Itoa(used[name]) + "-" + name
 		}
-		if err := add(name, f.as(ctx, "cat")); err != nil {
+		cmd, done, err := f.reader(ctx, "cat")
+		if err != nil {
+			return fmt.Errorf("can't read %s: %w", f.path, err)
+		}
+		err = add(name, cmd)
+		done()
+		if err != nil {
 			return fmt.Errorf("can't read %s: %w", f.path, err)
 		}
 	}
@@ -319,8 +425,8 @@ func (a *Agent) runLogEmpty(ctx context.Context, r wire.RunRef) error {
 		if f.size() == 0 {
 			continue
 		}
-		if out, err := f.as(ctx, "truncate", "-c", "-s", "0").CombinedOutput(); err != nil {
-			return errors.New(first(strings.TrimSpace(string(out)), err.Error()))
+		if err := f.empty(ctx); err != nil {
+			return err
 		}
 	}
 	return nil

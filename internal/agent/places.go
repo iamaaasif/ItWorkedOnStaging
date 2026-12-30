@@ -43,7 +43,7 @@ type inode struct{ dev, ino uint64 }
 // recognised by what they are, whichever way a path or a container leads there.
 var sealedPaths = []string{
 	"/var/lib/iwos-agent", "/var/lib/iwos-panel", "/var/backups/iwos-panel", "/etc/iwos-panel", "/etc/default/iwos-panel", "/etc/iwos-mail",
-	"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/var/lib/iwos-agent/agent.key", "/var/lib/iwos-agent/cyberpanel.json",
+	"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/var/backups/shadow.bak", "/var/backups/gshadow.bak", "/var/lib/iwos-agent/agent.key", "/var/lib/iwos-agent/cyberpanel.json",
 	"/var/lib/iwos-panel/panel.db", "/var/lib/iwos-panel/master.key",
 }
 
@@ -103,6 +103,17 @@ func (a *Agent) openPlace(ctx context.Context, r wire.Place) (*place, error) {
 		var st unix.Stat_t
 		if unix.Stat(s, &st) == nil {
 			p.sealed = append(p.sealed, inode{st.Dev, st.Ino})
+		}
+	}
+	if r.Container != "" { // it has password hashes of its own
+		for _, s := range []string{"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-"} {
+			var st unix.Stat_t
+			if f, err := unix.Openat2(fd, s, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS}); err == nil {
+				if unix.Fstat(f, &st) == nil {
+					p.sealed = append(p.sealed, inode{st.Dev, st.Ino})
+				}
+				unix.Close(f)
+			}
 		}
 	}
 	return p, nil
