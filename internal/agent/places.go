@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -453,6 +454,18 @@ func (p *place) zip(ctx context.Context, name string, w io.Writer) error {
 		return errors.New("another folder of this server is being downloaded; try again when it's done")
 	}
 	defer packing.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		// Behind the sites that run here. The thread keeps that rank, so it isn't
+		// given back: it ends with this function.
+		runtime.LockOSThread()
+		_ = unix.Setpriority(unix.PRIO_PROCESS, unix.Gettid(), 15)
+		done <- p.pack(ctx, name, w)
+	}()
+	return <-done
+}
+
+func (p *place) pack(ctx context.Context, name string, w io.Writer) error {
 	d, err := p.folder(name)
 	if err != nil {
 		return err
