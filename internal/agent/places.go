@@ -106,18 +106,25 @@ func (a *Agent) openPlace(ctx context.Context, r wire.Place) (*place, error) {
 			p.sealed = append(p.sealed, inode{st.Dev, st.Ino})
 		}
 	}
-	if r.Container != "" { // it has password hashes of its own
-		for _, s := range []string{"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-"} {
-			var st unix.Stat_t
-			if f, err := unix.Openat2(fd, s, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS}); err == nil {
-				if unix.Fstat(f, &st) == nil {
-					p.sealed = append(p.sealed, inode{st.Dev, st.Ino})
-				}
-				unix.Close(f)
-			}
-		}
+	if r.Container != "" {
+		p.sealHashes()
 	}
 	return p, nil
+}
+
+// sealHashes closes the password hashes that a container has of its own.
+func (p *place) sealHashes() {
+	for _, s := range []string{"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-"} {
+		fd, err := unix.Openat2(p.root, s, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS})
+		if err != nil {
+			continue
+		}
+		var st unix.Stat_t
+		if unix.Fstat(fd, &st) == nil {
+			p.sealed = append(p.sealed, inode{st.Dev, st.Ino})
+		}
+		unix.Close(fd)
+	}
 }
 
 func (a *Agent) inPlace(ctx context.Context, r wire.Place, do func(*place) (any, error)) (any, error) {
