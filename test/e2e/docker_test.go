@@ -59,6 +59,10 @@ func TestDocker(t *testing.T) {
 	e.refused("POST", shop+"/action", map[string]string{"action": "restart"}, "watch-only")
 	e.refused("PUT", shop+"/env", map[string]any{"ifSum": env["sum"], "set": []any{map[string]string{"key": "A", "value": "b"}}}, "watch-only")
 	e.refused("POST", base+"-install", nil, "watch-only")
+	e.refused("POST", "/api/confirm", map[string]string{"kind": "docker.images", "target": sid}, "watch-only")
+	if l := e.ok("GET", base+"-images", nil)["images"].([]any); len(l) < 3 {
+		t.Fatalf("%v", l)
+	}
 	e.refused("POST", "/api/confirm", map[string]string{"kind": "docker.stop", "target": sid + ":shop:"}, "watch-only")
 	// Its database can be read, and only read.
 	sh(`docker exec shop-postgres-1 psql -U shop -d shop -c "CREATE TABLE IF NOT EXISTS looked_at(id int)"`)
@@ -133,6 +137,18 @@ docker exec locked mongo -u ann -p ann-pw --quiet --eval 'db.getSiblingDB("shop"
 	e.refused("POST", "/api/confirm", map[string]any{"kind": "env.restore", "target": opened["target"]}, "watch-only")
 	e.confirm("server.manage", sid)
 	eventually(t, "managing", func() bool { return mode() == "manage" })
+
+	// --- old images go, after a look at them
+	sh(`docker rm -f odd 2>/dev/null; docker images -q odd | xargs -r docker rmi -f; for v in 1 2 3 4; do printf 'FROM scratch\nLABEL v=%s t=%s\n' $v $(date +%s) | docker build -q -t odd:$v - ; sleep 1; done; docker create --name odd odd:4 x`)
+	defer sh("docker rm -f odd")
+	b, _ := json.Marshal(e.ok("POST", "/api/confirm", map[string]string{"kind": "docker.images", "target": sid})["preview"])
+	if s := string(b); !strings.Contains(s, "odd:1") || strings.Contains(s, "odd:2") || strings.Contains(s, "shop-api:1.0") {
+		t.Fatal(s)
+	}
+	e.mustJob(e.confirm("docker.images", sid)["job"])
+	if s := sh("docker images -q odd:1 | wc -l; docker images -q odd:2 | wc -l"); s != "0\n1" {
+		t.Fatal(s)
+	}
 
 	// --- settings, deploys and going back
 	e.refused("POST", shop+"/deploy", map[string]string{"version": "1.1"}, "settings")

@@ -208,7 +208,7 @@ func (p *Panel) handleStoreKey(w http.ResponseWriter, r *http.Request, s *sessio
 
 type Plan struct {
 	ID       int64     `json:"id"`
-	Kind     string    `json:"kind"` // app, docker, mail, server or panel
+	Kind     string    `json:"kind"` // app, docker, db, mail, server or panel
 	AppID    int64     `json:"appId"`
 	ServerID string    `json:"serverId"`
 	Name     string    `json:"name"`
@@ -231,10 +231,11 @@ func (p *Panel) plans(ctx context.Context, where string, args ...any) ([]Plan, e
 			return err
 		}
 		return json.Unmarshal([]byte(keep), &v.Keep)
-	}, `SELECT p.id,p.kind,p.app_id,p.server_id,CASE p.kind WHEN 'app' THEN coalesce(a.name,'') WHEN 'docker' THEN coalesce(k.project,'') WHEN 'mail' THEN coalesce(s.name,'') WHEN 'server' THEN coalesce(s.name,'') ELSE 'This panel' END,
+	}, `SELECT p.id,p.kind,p.app_id,p.server_id,CASE p.kind WHEN 'app' THEN coalesce(a.name,'') WHEN 'docker' THEN coalesce(k.project,'') WHEN 'db' THEN coalesce(o.name||' on '||os.name,'') WHEN 'mail' THEN coalesce(s.name,'') WHEN 'server' THEN coalesce(s.name,'') ELSE 'This panel' END,
 		p.store_id,t.name,p.every,p.at_hour,p.keep,p.paused,p.next_at,p.last_at,p.last_ok,p.last_error
-		FROM plans p JOIN stores t ON t.id=p.store_id LEFT JOIN apps a ON a.id=p.app_id AND p.kind='app' LEFT JOIN docker_apps k ON k.id=p.app_id AND p.kind='docker' LEFT JOIN servers s ON s.id=p.server_id
-		WHERE `+where+` AND coalesce(a.deleted_at,0)=0 ORDER BY 5`, args...)
+		FROM plans p JOIN stores t ON t.id=p.store_id LEFT JOIN apps a ON a.id=p.app_id AND p.kind='app' LEFT JOIN docker_apps k ON k.id=p.app_id AND p.kind='docker'
+		LEFT JOIN own_dbs o ON o.id=p.app_id AND p.kind='db' LEFT JOIN servers os ON os.id=o.server_id LEFT JOIN servers s ON s.id=p.server_id
+		WHERE (`+where+`) AND coalesce(a.deleted_at,0)=0 AND `+inBackups(ctx, "p")+` ORDER BY 5`, args...)
 }
 
 // nextRun is the first time after t that a plan is due.
@@ -275,6 +276,19 @@ func (p *Panel) handlePlanSave(w http.ResponseWriter, r *http.Request, s *sessio
 			return err
 		}
 		name, in.ServerID = a.Project, ""
+	case "db":
+		d, err := p.ownDB(r.Context(), in.AppID)
+		if err != nil {
+			return err
+		}
+		sv, err := p.server(noLimit(r.Context()), d.ServerID)
+		if err != nil {
+			return err
+		}
+		if err := p.manageable(sv); err != nil {
+			return err
+		}
+		name, in.ServerID = d.label(), ""
 	case "mail":
 		sv, err := p.server(r.Context(), in.ServerID)
 		if err != nil {
@@ -354,6 +368,12 @@ func (p *Panel) startBackup(ctx context.Context, v Plan, who string) (*Job, erro
 			return nil, err
 		}
 		server, title = a.ServerID, "Back up "+a.Project+" on "+a.Server
+	case "db":
+		d, err := p.ownDB(ctx, v.AppID)
+		if err != nil {
+			return nil, err
+		}
+		server, title = d.ServerID, "Back up "+d.label()
 	case "server":
 		title = "Back up the settings of " + v.Name
 	case "panel":
@@ -403,7 +423,17 @@ func (p *Panel) handleBackupNow(w http.ResponseWriter, r *http.Request, s *sessi
 		if err != nil {
 			return err
 		}
-		if sv, err := p.server(r.Context(), a.ServerID); err != nil {
+		if sv, err := p.server(noLimit(r.Context()), a.ServerID); err != nil {
+			return err
+		} else if err := p.manageable(sv); err != nil {
+			return err
+		}
+	case "db":
+		d, err := p.ownDB(r.Context(), v.AppID)
+		if err != nil {
+			return err
+		}
+		if sv, err := p.server(noLimit(r.Context()), d.ServerID); err != nil {
 			return err
 		} else if err := p.manageable(sv); err != nil {
 			return err
@@ -459,6 +489,13 @@ type detail struct {
 	URL         string             `json:"url,omitempty"`
 	Boxes       []string           `json:"boxes,omitempty"`
 	Docker      *wire.DockerDetail `json:"docker,omitempty"`
+	Own         *ownDetail         `json:"own,omitempty"`
+}
+
+type ownDetail struct {
+	Name    string `json:"name"`
+	Engine  string `json:"engine"`
+	Version string `json:"version"`
 }
 
 type pointDB struct {
@@ -475,7 +512,7 @@ func (p *Panel) points(ctx context.Context, where string, args ...any) ([]Point,
 		}
 		return json.Unmarshal([]byte(d), &v.Detail)
 	}, `SELECT s.id,s.store_id,t.name,s.snapshot,s.kind,s.app_id,s.server_id,s.folder,s.name,s.detail,s.why,s.at,s.bytes,s.added,s.env IS NOT NULL
-		FROM snapshots s JOIN stores t ON t.id=s.store_id WHERE `+where+` ORDER BY s.at DESC, s.id DESC LIMIT 1000`, args...)
+		FROM snapshots s JOIN stores t ON t.id=s.store_id WHERE (`+where+`) AND `+inBackups(ctx, "s")+` ORDER BY s.at DESC, s.id DESC LIMIT 1000`, args...)
 }
 
 func (p *Panel) point(ctx context.Context, id int64) (*Point, *Store, error) {
@@ -514,6 +551,12 @@ func (p *Panel) handleBackups(w http.ResponseWriter, r *http.Request, s *session
 	}
 	if app := r.URL.Query().Get("docker"); app != "" {
 		where, args = "s.kind='docker' AND s.app_id=?", []any{targetID(app)}
+	}
+	if db := r.URL.Query().Get("db"); db != "" {
+		where, args = "s.kind='db' AND s.app_id=?", []any{targetID(db)}
+	}
+	if engine := r.URL.Query().Get("engine"); engine != "" { // what can go into a kind of database
+		where, args = "s.kind='db' AND json_extract(s.detail,'$.own.engine')=?", []any{engine}
 	}
 	points, err := p.points(ctx, where, args...)
 	if err != nil {
@@ -583,6 +626,13 @@ func (p *Panel) backup(ctx context.Context, kind string, app int64, server strin
 		}
 		server, name, folder = a.ServerID, a.Project, dockerFolder(a)
 		res, d.Docker = got.BackupResult, &got.Detail
+	case "db":
+		o, got, err := p.backupOwn(ctx, app, st, keep, out)
+		if err != nil {
+			return err
+		}
+		server, name, folder = o.ServerID, o.label(), o.folder()
+		res, d.Own = got.BackupResult, &ownDetail{o.Name, got.Engine, got.Version}
 	case "mail":
 		sv, err := p.server(ctx, server)
 		if err != nil {
@@ -896,7 +946,7 @@ func (p *Panel) handleBackupRecover(w http.ResponseWriter, r *http.Request, s *s
 	if err != nil {
 		return err
 	}
-	old, err := p.server(r.Context(), a.ServerID)
+	old, err := p.server(noLimit(r.Context()), a.ServerID)
 	if err != nil {
 		return err
 	}
@@ -987,7 +1037,7 @@ func (p *Panel) recoverApp(ctx context.Context, a *App, sv *Server, pt *Point, s
 
 // anyServer finds one that can read a backup: the app's own, or any other.
 func (p *Panel) anyServer(ctx context.Context, prefer string) (string, error) {
-	l, err := p.servers(ctx, "")
+	l, err := p.servers(noLimit(ctx), "")
 	if err != nil {
 		return "", err
 	}
@@ -1018,12 +1068,16 @@ func (p *Panel) handleBackupDownload(w http.ResponseWriter, r *http.Request, s *
 	switch {
 	case pt.Kind == "app":
 		req.App = pt.Detail.Spec.Name
+	case pt.Kind == "db" && pt.Detail.Own != nil && s.canDestroy():
+		req.Own, req.DB, part = true, pt.Detail.Own.Engine, "files"
 	case pt.Kind != "server" && pt.Kind != "docker":
 		return userErr(400, "Only backups of apps and of server settings can be downloaded.")
 	case !s.canDestroy():
 		return userErr(http.StatusForbidden, "Only owners and admins can do this. This backup holds keys and passwords.")
 	}
-	if part == "files" {
+	if req.Own && req.DB != "mongo" {
+		name += ".sql"
+	} else if part == "files" {
 		name += ".zip"
 	} else {
 		if !slices.ContainsFunc(pt.Detail.DBs, func(d pointDB) bool { return d.Name == part }) {

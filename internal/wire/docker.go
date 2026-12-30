@@ -27,6 +27,8 @@ const (
 	OpDockerLogin   = "docker.login"
 	OpDockerBackup  = "docker.backup"
 	OpDockerRestore = "docker.restore"
+	OpDockerImages  = "docker.images"
+	OpDockerClean   = "docker.clean"
 )
 
 // DockerRef finds a Docker app. Without a folder, its containers say where it is.
@@ -218,6 +220,35 @@ type DockerCreate struct {
 	Project string `json:"project"`
 	Compose string `json:"compose"`
 	Env     string `json:"env"`
+}
+
+// DockerImage is one image on a server. Keep says why it stays; one without a
+// reason can go.
+type DockerImage struct {
+	ID    string   `json:"id"`
+	Names []string `json:"names"` // empty for what a newer build left behind
+	Bytes int64    `json:"bytes"` // counts layers that other images share
+	At    int64    `json:"at"`    // when it was built
+	Used  bool     `json:"used"`
+	Keep  string   `json:"keep"`
+	Local bool     `json:"local"` // no registry is known to have it
+}
+
+type DockerImages struct {
+	Images []DockerImage `json:"images"`
+	Cache  int64         `json:"cache"` // bytes that building left and nothing uses
+}
+
+// DockerClean removes these images. The agent leaves out any that has got a
+// reason to stay since.
+type DockerClean struct {
+	IDs   []string `json:"ids"`
+	Cache bool     `json:"cache"`
+}
+
+type DockerCleaned struct {
+	Images int   `json:"images"`
+	Freed  int64 `json:"freed"`
 }
 
 type DockerLogin struct {

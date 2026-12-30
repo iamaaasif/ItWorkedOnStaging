@@ -1,6 +1,7 @@
 package panel
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -24,11 +25,15 @@ func (p *Panel) dockerRead(r *http.Request, s *session, op string, in, out any) 
 	if err != nil {
 		return nil, err
 	}
-	err = p.within(r.Context(), waitQuery, sv.ID, op, in, out)
+	return sv, tooOld(sv, p.within(r.Context(), waitQuery, sv.ID, op, in, out))
+}
+
+// tooOld replaces what an agent says about an operation it doesn't know.
+func tooOld(sv *Server, err error) error {
 	if err != nil && (strings.Contains(err.Error(), "watch-only") || strings.Contains(err.Error(), "doesn't know the operation")) {
-		err = userErr(http.StatusConflict, "The agent on "+sv.Name+" is too old for this. Press Update agent on the server's page; that changes nothing else there.")
+		return userErr(http.StatusConflict, "The agent on "+sv.Name+" is too old for this. Press Update agent on the server's page; that changes nothing else there.")
 	}
-	return sv, err
+	return err
 }
 
 // dockerProject is the app in the address. A dash stands for the containers
@@ -53,7 +58,13 @@ func dbPlaces(r *http.Request) string {
 }
 
 func (p *Panel) dbLogins(r *http.Request) (map[string]*wire.DBLogin, error) {
-	rows, err := p.db.QueryContext(r.Context(), "SELECT place,login FROM db_logins WHERE server_id=?", r.PathValue("sid"))
+	return p.savedLogins(r.Context(), r.PathValue("sid"), dbPlaces(r))
+}
+
+// savedLogins are the logins of the places that start with a text, by the rest
+// of their name.
+func (p *Panel) savedLogins(ctx context.Context, server, start string) (map[string]*wire.DBLogin, error) {
+	rows, err := p.db.QueryContext(ctx, "SELECT place,login FROM db_logins WHERE server_id=?", server)
 	if err != nil {
 		return nil, err
 	}
@@ -65,11 +76,11 @@ func (p *Panel) dbLogins(r *http.Request) (map[string]*wire.DBLogin, error) {
 		if err := rows.Scan(&place, &box); err != nil {
 			return nil, err
 		}
-		n, ok := strings.CutPrefix(place, dbPlaces(r))
+		n, ok := strings.CutPrefix(place, start)
 		if !ok {
 			continue
 		}
-		text, err := p.vault.open(box, "db_login:"+r.PathValue("sid")+":"+place)
+		text, err := p.vault.open(box, "db_login:"+server+":"+place)
 		if err != nil {
 			return nil, err
 		}
@@ -213,6 +224,20 @@ func (p *Panel) handleDockerDBRows(w http.ResponseWriter, r *http.Request, s *se
 		}
 		p.log(r, s, "database.read", sv.Name+", "+on.Container, what)
 	}
+	return reply(w, out)
+}
+
+func (p *Panel) handleDockerDBSlow(w http.ResponseWriter, r *http.Request, s *session) error {
+	on, err := p.dbRef(r, s)
+	if err != nil {
+		return err
+	}
+	var out wire.DBSlow
+	sv, err := p.dockerRead(r, s, wire.OpDockerDBSlow, on, &out)
+	if err != nil {
+		return err
+	}
+	p.log(r, s, "database.slow", sv.Name+", "+on.Container, on.Name)
 	return reply(w, out)
 }
 

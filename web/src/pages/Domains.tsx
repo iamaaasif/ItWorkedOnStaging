@@ -6,7 +6,8 @@ const tone = { active: 'ok', pending: 'run', conflict: 'wa', failed: 'er' } as c
 const word = { active: 'Working', pending: 'Setting up', conflict: 'Record in the way', failed: 'Failed' }
 
 export function DomainsPage() {
-  return <><h1>Domains</h1><DomainList /><ZoneList /></>
+  const { user } = useShell()
+  return <><h1>Domains</h1><DomainList />{!user.limited && <ZoneList />}</>
 }
 
 /** Every domain, or those of one app. */

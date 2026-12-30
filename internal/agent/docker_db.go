@@ -184,10 +184,17 @@ func (p *dbPlace) inside(ctx context.Context, own *wire.DBLogin) error {
 
 var mysqlSockets = []string{"/run/mysqld/mysqld.sock", "/var/run/mysqld/mysqld.sock", "/var/lib/mysql/mysql.sock", "/tmp/mysql.sock"}
 
-// openSQL logs in for one request. The session is read-only, and the limits in
-// it hold even if the agent dies in the middle.
-func openSQL(ctx context.Context, engine, name string, w dbWay) (*sql.Conn, func(), error) {
-	d, ms := w.d, dockerReadTime.Milliseconds()
+// openSQL logs in for one request. The session is read-only unless it is to
+// write, and the limits in it hold even if the agent dies in the middle.
+func openSQL(ctx context.Context, engine, name string, w dbWay, write bool) (*sql.Conn, func(), error) {
+	d, limit, only, tool := w.d, dockerReadTime, []string{"SET default_transaction_read_only=on"}, "iwos (read only)"
+	if engine != "pg" {
+		only = []string{"SET SESSION TRANSACTION READ ONLY"}
+	}
+	if write {
+		limit, only, tool = writeTime, nil, "iwos"
+	}
+	ms := limit.Milliseconds()
 	open := func(db *sql.DB, must, may []string) (*sql.Conn, func(), error) {
 		conn, err := db.Conn(ctx)
 		for _, s := range must {
@@ -209,7 +216,7 @@ func openSQL(ctx context.Context, engine, name string, w dbWay) (*sql.Conn, func
 	}
 	if engine == "pg" {
 		dsn := ""
-		for _, kv := range [][2]string{{"host", "localhost"}, {"user", w.login.User}, {"password", w.login.Password}, {"dbname", name}, {"sslmode", "disable"}, {"application_name", "iwos (read only)"}} {
+		for _, kv := range [][2]string{{"host", "localhost"}, {"user", w.login.User}, {"password", w.login.Password}, {"dbname", name}, {"sslmode", "disable"}, {"application_name", tool}} {
 			dsn += kv[0] + "='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(kv[1]) + "' "
 		}
 		conn, err := pq.NewConnector(dsn)
@@ -217,12 +224,11 @@ func openSQL(ctx context.Context, engine, name string, w dbWay) (*sql.Conn, func
 			return nil, nil, err
 		}
 		conn.Dialer(d)
-		return open(sql.OpenDB(conn), []string{
-			"SET default_transaction_read_only=on",
+		return open(sql.OpenDB(conn), append(only,
 			fmt.Sprintf("SET statement_timeout=%d", ms),
 			"SET lock_timeout=2000",
 			"SET standard_conforming_strings=on", // as wire.CheckRead reads them
-		}, []string{"SET max_parallel_workers_per_gather=0", "SET temp_file_limit='256MB'"})
+		), []string{"SET max_parallel_workers_per_gather=0", "SET temp_file_limit='256MB'"})
 	}
 	cfg := mysql.NewConfig()
 	cfg.User, cfg.Passwd, cfg.Net, cfg.Addr, cfg.DBName = w.login.User, w.login.Password, "unix", "container", name
@@ -236,7 +242,11 @@ func openSQL(ctx context.Context, engine, name string, w dbWay) (*sql.Conn, func
 	}
 	// MariaDB and MySQL each know only one of the time limits. In ANSI mode
 	// quotes would mean something else than wire.CheckRead takes them for.
-	return open(sql.OpenDB(conn), []string{"SET SESSION TRANSACTION READ ONLY", "SET SESSION sql_mode=''"}, []string{
+	sqlMode := "SET SESSION sql_mode=''"
+	if write { // values that don't fit are refused and not cut
+		sqlMode = "SET SESSION sql_mode='STRICT_TRANS_TABLES'"
+	}
+	return open(sql.OpenDB(conn), append(only, sqlMode), []string{
 		fmt.Sprintf("SET SESSION max_statement_time=%d", ms/1000), fmt.Sprintf("SET SESSION max_execution_time=%d", ms),
 		"SET SESSION lock_wait_timeout=2", "SET SESSION innodb_lock_wait_timeout=2",
 	})
@@ -273,20 +283,75 @@ type looking[T any] struct {
 
 // inDB does it with a read-only session, when it's its turn.
 func inDB[T any](ctx context.Context, r wire.DockerDBRef, do looking[T]) (out T, err error) {
-	if err := r.Validate(); err != nil {
+	p, err := findPlace(ctx, r)
+	if err != nil {
 		return out, err
+	}
+	return look(ctx, p, r.Name, r.Login, do)
+}
+
+func findPlace(ctx context.Context, r wire.DockerDBRef) (*dbPlace, error) {
+	err := r.Validate()
+	if err != nil {
+		return nil, err
 	}
 	var l []*dbPlace
 	if r.Host {
 		l = hostPlaces(ctx)
 	} else if l, err = dbContainers(ctx, r.Project); err != nil {
-		return out, err
+		return nil, err
 	}
 	i := slices.IndexFunc(l, func(p *dbPlace) bool { return p.name == r.Container })
 	if i < 0 {
-		return out, errors.New("that database isn't there any more")
+		return nil, errors.New("that database isn't there any more")
 	}
-	return look(ctx, l[i], r.Name, r.Login, do)
+	return l[i], nil
+}
+
+// dbSession is a login that worked, for SQL or for MongoDB.
+type dbSession struct {
+	way   dbWay
+	sql   *sql.Conn
+	mongo *mongoConn
+	done  func()
+}
+
+// open logs in with the first way that works. It gives up reading after most
+// bytes.
+func (p *dbPlace) open(ctx context.Context, name string, own *wire.DBLogin, write bool, most int64) (*dbSession, error) {
+	if own != nil {
+		if err := own.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	p.ways = p.ways[:min(len(p.ways), 1)]
+	if p.c.ID == "" {
+		p.outside(own)
+	} else if err := p.inside(ctx, own); err != nil {
+		return nil, err
+	}
+	var refused error // the first refusal says the most
+	for _, w := range p.ways {
+		s, err := &dbSession{way: w}, error(nil)
+		if w.d.most = most; p.engine == "mongo" {
+			s.mongo, s.done, err = openMongo(ctx, w)
+		} else {
+			s.sql, s.done, err = openSQL(ctx, p.engine, name, w, write)
+		}
+		if err == nil {
+			return s, nil
+		}
+		if refused == nil && !errors.Is(err, errNoSocket) {
+			refused = err
+		}
+	}
+	switch {
+	case refused == nil:
+		return nil, errNoSocket
+	case wantsLogin(refused):
+		return nil, errLocked{fmt.Errorf("it doesn't take the login: %w", refused)}
+	}
+	return nil, fmt.Errorf("can't log in to the database: %w", refused)
 }
 
 // errLocked wraps what a database says to a login it doesn't take.
@@ -303,63 +368,28 @@ func look[T any](ctx context.Context, p *dbPlace, name string, own *wire.DBLogin
 	case <-ctx.Done():
 		return out, errors.New("somebody else's query is still running; try again in a moment")
 	}
-	if own != nil {
-		if err := own.Validate(); err != nil {
-			return out, err
-		}
+	most := int64(dockerReadMost)
+	if p.engine == "mongo" {
+		most = mongoReadMost
 	}
-	if p.c.ID != "" {
-		err = p.inside(ctx, own)
-	} else {
-		p.outside(own)
-	}
+	in, err := p.open(ctx, name, own, false, most)
 	if err != nil {
 		return out, err
 	}
-	var way *insideDialer
-	var conn *sql.Conn
-	var mongo *mongoConn
-	var refused error // the first refusal says the most
-	for _, w := range p.ways {
-		var done func()
-		var e error
-		way = w.d
-		if way.most = dockerReadMost; p.engine == "mongo" {
-			way.most = mongoReadMost
-			mongo, done, e = openMongo(ctx, w)
-		} else {
-			conn, done, e = openSQL(ctx, p.engine, name, w)
-		}
-		if e == nil {
-			defer done()
-			break
-		}
-		if refused == nil && !errors.Is(e, errNoSocket) {
-			refused = e
-		}
-	}
-	switch {
-	case conn != nil || mongo != nil:
-	case refused == nil:
-		return out, errNoSocket
-	case wantsLogin(refused):
-		return out, errLocked{fmt.Errorf("it doesn't take the login: %w", refused)}
-	default:
-		return out, fmt.Errorf("can't log in to the database: %w", refused)
-	}
+	defer in.done()
 	limit, stop := context.WithTimeout(ctx, dockerReadTime+2*time.Second) // MySQL's own limit doesn't cover every statement
 	defer stop()
 	switch {
-	case mongo == nil:
-		out, err = do.sql(limit, conn, p.engine)
+	case in.mongo == nil:
+		out, err = do.sql(limit, in.sql, p.engine)
 	case do.mongo == nil:
 		err = errors.New("MongoDB doesn't speak SQL; use the filter of a collection")
 	default:
-		out, err = do.mongo(limit, mongo)
+		out, err = do.mongo(limit, in.mongo)
 	}
 	switch {
 	case err == nil:
-	case way.read.Load() > way.most:
+	case in.way.d.read.Load() > most:
 		err = errors.New("the result is too big to show; pick fewer columns or rows")
 	case limit.Err() != nil || tookTooLong(err):
 		err = fmt.Errorf("it took longer than %d seconds, so it was stopped to spare the server", int(dockerReadTime.Seconds()))

@@ -8,11 +8,12 @@ import { ProductCards } from './Overview'
 import { AppHealth, sizes } from './Platform'
 
 export function Products() {
+  const { user } = useShell()
   const { data, error, reload } = useData<Product[]>('/products', ['job'])
   if (!data) return <Loading error={error} retry={reload} />
   return (
     <>
-      <div className="row between"><h1>Products</h1><Link className="btn pri" href="/products/new"><Icon name="plus" size={14} />Product</Link></div>
+      <div className="row between"><h1>Products</h1>{!user.limited && <Link className="btn pri" href="/products/new"><Icon name="plus" size={14} />Product</Link>}</div>
       <section className="pn">{data.length ? <ProductCards products={data} /> : <div className="empty">A product groups its apps and their shared env vars, with production and staging.</div>}</section>
     </>
   )

@@ -607,3 +607,50 @@ func TestDockerPartialManualRecovery(t *testing.T) {
 		t.Fatal("a completed manual release still needs recovery")
 	}
 }
+
+func TestDockerImages(t *testing.T) {
+	b := newDockerBox(t)
+	b.freshShop("1.0")
+	b.sh(`docker pull -q 127.0.0.1:5000/shop/shop-api:1.1; docker pull -q 127.0.0.1:5000/shop/shop-migrate:1.1
+for v in 1 2 3 4; do printf 'FROM scratch\nLABEL v=%s\n' $v | docker build -q -t odd:$v - ; sleep 1; done
+printf 'FROM registry:2\nRUN head -c 30000000 /dev/urandom > /big\n' | docker build -q -t big:1 -
+docker rm -f odd stopped 2>/dev/null; docker create --name odd odd:4 x; docker create --name stopped registry:2`)
+	list := func() (gone []string, all map[string]wire.DockerImage, ids []string) {
+		var l wire.DockerImages
+		b.must(wire.OpDockerImages, struct{}{}, &l)
+		all = map[string]wire.DockerImage{}
+		for _, x := range l.Images {
+			for _, n := range x.Names {
+				all[n] = x
+				if x.Keep == "" {
+					gone = append(gone, n)
+				}
+			}
+			ids = append(ids, x.ID)
+		}
+		return
+	}
+	gone, all, ids := list()
+	for _, n := range []string{"odd:1", "big:1"} {
+		if !slices.Contains(gone, n) || !all[n].Local && b.sh("docker info -f '{{.DriverStatus}}' | grep -c containerd || true") == "0" {
+			t.Fatalf("%s: %+v", n, all[n])
+		}
+	}
+	for _, n := range []string{"odd:2", "odd:3", "odd:4", "registry:2", "127.0.0.1:5000/shop/shop-api:1.0"} {
+		if slices.Contains(gone, n) || all[n].ID == "" {
+			t.Fatalf("%s would go: %+v", n, all[n])
+		}
+	}
+	// Every ID is asked for, but only what has no reason to stay goes.
+	var r wire.DockerCleaned
+	b.must(wire.OpDockerClean, wire.DockerClean{IDs: ids, Cache: true}, &r)
+	if r.Images < 2 || r.Freed < 25_000_000 {
+		t.Fatalf("%+v", r)
+	}
+	left, now, _ := list()
+	if len(left) > 0 || now["odd:1"].ID != "" || now["odd:2"].ID == "" || now["registry:2"].ID == "" {
+		t.Fatalf("%v %+v", left, now)
+	}
+	b.shopIs("1.0")
+	b.sh("docker start stopped >/dev/null && docker rm -f stopped odd")
+}

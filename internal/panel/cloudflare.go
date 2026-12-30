@@ -210,6 +210,9 @@ func (p *Panel) handleZones(w http.ResponseWriter, r *http.Request, s *session) 
 	if tok == "" {
 		return reply(w, map[string]any{"connected": false, "zones": []Zone{}})
 	}
+	if s.Limited { // the forms need to know that much
+		return reply(w, map[string]any{"connected": true, "zones": []Zone{}})
+	}
 	zs, err := (cfClient{p.cfg.CFBase, tok}).zones(r.Context())
 	if err != nil {
 		return err

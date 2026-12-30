@@ -52,16 +52,21 @@ func (p *Panel) products(ctx context.Context) ([]Product, error) {
 			}
 		}
 	}
+	if limitOf(ctx) != 0 {
+		ps = slices.DeleteFunc(ps, func(v Product) bool { return len(v.Apps) == 0 && !p.reachesProduct(ctx, v.ID) })
+	}
 	return ps, nil
 }
 
+// product is for work on the product itself, so somebody who only reaches one
+// of its apps doesn't get it.
 func (p *Panel) product(ctx context.Context, id int64) (*Product, error) {
 	ps, err := p.products(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for i := range ps {
-		if ps[i].ID == id {
+		if ps[i].ID == id && p.reachesProduct(ctx, id) {
 			return &ps[i], nil
 		}
 	}
@@ -81,11 +86,15 @@ func (p *Panel) handleProduct(w http.ResponseWriter, r *http.Request, s *session
 	if err != nil {
 		return err
 	}
-	v, err := p.product(r.Context(), id)
+	ps, err := p.products(r.Context())
 	if err != nil {
 		return err
 	}
-	return reply(w, v)
+	i := slices.IndexFunc(ps, func(v Product) bool { return v.ID == id })
+	if i < 0 {
+		return errNotFound
+	}
+	return reply(w, ps[i])
 }
 
 func productInput(r *http.Request) (name, about string, err error) {
@@ -192,7 +201,7 @@ func (p *Panel) apps(ctx context.Context, where string, args ...any) ([]App, err
 		l.error,l.at,l.ms
 		FROM apps a JOIN products p ON p.id=a.product_id JOIN servers s ON s.id=a.server_id
 		LEFT JOIN releases l ON l.app_id=a.id AND l.number=(SELECT max(number) FROM releases WHERE app_id=a.id)
-		WHERE `+where+` ORDER BY a.name`, args...)
+		WHERE (`+where+`) AND `+inReach(ctx, "a.server_id", "a.product_id")+` ORDER BY a.name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +395,7 @@ func (p *Panel) handleAppAdd(w http.ResponseWriter, r *http.Request, s *session)
 		if !wire.ValidHost(h) {
 			return userErr(400, "That isn't a valid domain name.")
 		}
-		if l, err := p.domains(r.Context(), "d.host=?", h); err != nil {
+		if l, err := p.domains(noLimit(r.Context()), "d.host=?", h); err != nil {
 			return err
 		} else if len(l) > 0 {
 			return userErr(http.StatusConflict, h+" is already used in the panel.")

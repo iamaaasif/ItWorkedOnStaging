@@ -36,6 +36,8 @@ type User struct {
 	Email string `json:"email"`
 	Name  string `json:"name"`
 	Role  string `json:"role"`
+	// Limited people only reach some servers and products; see limits.go.
+	Limited bool `json:"limited"`
 }
 
 type session struct {
@@ -318,8 +320,8 @@ func (p *Panel) session(r *http.Request) (*session, error) {
 	h := sha256.Sum256([]byte(c.Value))
 	s := &session{hash: h[:]}
 	var created, seen int64
-	err = p.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.name,u.role,s.created_at,s.seen_at,s.elevated_until
-		FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=?`, h[:]).Scan(&s.ID, &s.Email, &s.Name, &s.Role, &created, &seen, &s.elevated)
+	err = p.db.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.name,u.role,u.limited,s.created_at,s.seen_at,s.elevated_until
+		FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.hash=?`, h[:]).Scan(&s.ID, &s.Email, &s.Name, &s.Role, &s.Limited, &created, &seen, &s.elevated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -406,5 +408,5 @@ type AuditEntry struct {
 func (p *Panel) auditList(ctx context.Context, before int64, limit int) ([]AuditEntry, error) {
 	return rows(ctx, p.db, func(r *sql.Rows, a *AuditEntry) error {
 		return r.Scan(&a.ID, &a.At, &a.Who, &a.IP, &a.Action, &a.Target, &a.Detail)
-	}, "SELECT id,at,who,ip,action,target,detail FROM audit WHERE ?=0 OR id<? ORDER BY id DESC LIMIT ?", before, before, limit)
+	}, "SELECT id,at,who,ip,action,target,detail FROM audit WHERE (?=0 OR id<?) AND "+inAudit(ctx)+" ORDER BY id DESC LIMIT ?", before, before, limit)
 }

@@ -339,8 +339,37 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 		return into(body, func(r wire.DockerDBRef) (any, error) { return dockerDBTables(ctx, r) })
 	case wire.OpDockerDBRows:
 		return into(body, func(r wire.DockerDBRows) (any, error) { return dockerDBRows(ctx, r) })
+	case wire.OpDockerDBSlow:
+		return into(body, func(r wire.DockerDBRef) (any, error) { return dockerDBSlow(ctx, r) })
 	case wire.OpDockerDBQuery:
 		return into(body, func(r wire.DockerDBSQL) (any, error) { return dockerDBQuery(ctx, r) })
+	case wire.OpMongoCount:
+		return into(body, func(r wire.MongoWrite) (any, error) { return mongoCount(ctx, r) })
+	case wire.OpDBSave:
+		return into(body, func(r wire.DBSave) (any, error) { return a.dbSave(ctx, r, emit) })
+	case wire.OpDBLoad:
+		return into(body, func(r wire.DBLoad) (any, error) { return nil, a.dbLoad(ctx, r, emit) })
+	case wire.OpDBWrite:
+		return into(body, func(r wire.DockerDBSQL) (any, error) { return dbWrite(ctx, r) })
+	case wire.OpMongoWrite:
+		return into(body, func(r wire.MongoWrite) (any, error) { return mongoWrite(ctx, r) })
+	case wire.OpRunList:
+		return a.runApps(ctx)
+	case wire.OpRunLogs:
+		return into(body, func(r wire.RunRef) (any, error) { return nil, a.runLogs(ctx, r, emit) })
+	case wire.OpRunLogZip:
+		return into(body, func(r wire.RunRef) (any, error) { return nil, a.runLogZip(ctx, r, emitter(emit)) })
+	case wire.OpRunLogDrop:
+		return into(body, func(r wire.RunRef) (any, error) { return nil, a.runLogEmpty(ctx, r) })
+	case wire.OpRunAction:
+		return into(body, func(r wire.RunAction) (any, error) { return nil, a.runAction(ctx, r) })
+	case wire.OpRunUpdate:
+		return into(body, func(r wire.RunUpdate) (any, error) { return nil, a.runUpdate(ctx, r, emit) })
+
+	case wire.OpDockerImages:
+		return a.dockerImages(ctx)
+	case wire.OpDockerClean:
+		return into(body, func(r wire.DockerClean) (any, error) { return a.dockerClean(ctx, r, emit) })
 	case wire.OpDockerAction:
 		return into(body, func(r wire.DockerAction) (any, error) { return nil, a.dockerAction(ctx, r) })
 	case wire.OpDockerDeploy:
@@ -429,6 +458,23 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 			return files(r.App, func(f *appFiles) (any, error) { return f.unzip(ctx, r.Path) })
 		})
 
+	case wire.OpPlaceList:
+		return into(body, func(r wire.Place) (any, error) {
+			return a.inPlace(ctx, r, func(p *place) (any, error) { return p.list(r.Path) })
+		})
+	case wire.OpPlaceRead:
+		return into(body, func(r wire.PlaceRead) (any, error) {
+			return a.inPlace(ctx, r.Place, func(p *place) (any, error) { return p.read(r) })
+		})
+	case wire.OpPlaceSize:
+		return into(body, func(r wire.Place) (any, error) {
+			return a.inPlace(ctx, r, func(p *place) (any, error) { return p.size(ctx, r.Path) })
+		})
+	case wire.OpPlaceZip:
+		return into(body, func(r wire.Place) (any, error) {
+			return a.inPlace(ctx, r, func(p *place) (any, error) { return nil, p.zip(ctx, r.Path, emitter(emit)) })
+		})
+
 	case wire.OpStackInfo:
 		s := stack()
 		c, _ := findCaddy(ctx)
@@ -454,6 +500,8 @@ func (a *Agent) handle(ctx context.Context, op string, body json.RawMessage, emi
 			return nil, a.grantDB(ctx, r, func(l string) { _ = emit(wire.Progress{Step: "Database", Line: l}) })
 		})
 
+	case wire.OpDBSlow:
+		return into(body, func(r wire.Database) (any, error) { return a.dbSlow(ctx, r) })
 	case wire.OpDBTables:
 		return into(body, func(r wire.Database) (any, error) { return a.dbTables(ctx, r) })
 	case wire.OpDBRows:

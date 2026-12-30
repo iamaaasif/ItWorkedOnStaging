@@ -1,11 +1,12 @@
 import { appState, tone } from '../dockerState'
 import { useEffect, useRef, useState } from 'react'
-import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
+import { ago, api, ApiError, bytes, go, post, useData, type DockerApp, type DockerContainer, type DockerImages, type DockerInfo, type DockerList, type DockerSpec, type Env, type Job, type Product, type Server } from '../api'
 import { Check, Code2FA, Err, Field, Icon, Link, LiveLog, Loading, Modal, Panel, Tone, revealWithCode, useAction, useAdmin, useShell } from '../ui'
 import { BackupsPage } from './Backups'
 import { ServerDatabases } from './Browse'
 import { EnvBackup } from './EnvBackup'
 import { parseEnv } from './EnvEditor'
+import { ServerFiles } from './ServerFiles'
 
 const at = (n: number) => new Date(n * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -17,6 +18,7 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
   const [open, setOpen] = useState<'' | 'new' | 'login'>('')
   const [log, setLog] = useState('')
   const [db, setDB] = useState(false)
+  const [files, setFiles] = useState('')
   const admin = useAdmin()
   if (!data) return <Panel title="Docker"><Loading error={error} retry={reload} /></Panel>
   const { list, saved } = data
@@ -39,9 +41,11 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
         {!list.compose && !watching && <div className="pad" style={{ paddingTop: 0 }}><button className="btn sm" onClick={() => attempt(async () => watch((await post<Job>(`${base}-install`)).id))}>Install Compose</button></div>}
       </Panel>
       {list.others.length > 0 && <Panel title="Other containers" side={<><span className="mu sm">Started without a compose file</span>{admin && <button className="btn sm" aria-expanded={db} onClick={() => setDB(!db)}>{db ? 'Hide databases' : 'Databases'}</button>}</>}>
-        <Containers list={list.others} base={`${base}/-`} watching={watching} reload={reload} onLog={setLog} onStop={(c) => destroy('docker.stop', `${s.id}::${c.name}`, reload)} />
+        <Containers list={list.others} base={`${base}/-`} watching={watching} reload={reload} onLog={setLog} onFiles={admin ? (c) => setFiles(files === c.name ? '' : c.name) : undefined} onStop={(c) => destroy('docker.stop', `${s.id}::${c.name}`, reload)} />
       </Panel>}
       {db && list.others.length > 0 && <ServerDatabases docker base={`${base}/-`} server={s.name} watching={watching} />}
+      {files && <ServerFiles key={files} base={`${base}/-`} name={files} container={files} />}
+      <Images s={s} watching={watching} />
       {log && <Modal title={`Log of ${log}`} onClose={() => setLog('')} wide><LiveLog url={`/api${base}/-/logs?target=${encodeURIComponent(log)}`} /></Modal>}
       {open === 'new' && <NewDocker s={s} base={base} onClose={() => setOpen('')} />}
       {open === 'login' && <Login base={base} name={s.name} onClose={() => setOpen('')} />}
@@ -49,7 +53,27 @@ export function DockerTab({ s, watching }: { s: Server; watching: boolean }) {
   )
 }
 
-function Containers({ list, base, watching, reload, onLog, onStop }: { list: DockerContainer[]; base: string; watching: boolean; reload: () => void; onLog: (target: string) => void; onStop: (c: DockerContainer) => void }) {
+function Images({ s, watching }: { s: Server; watching: boolean }) {
+  const { destroy } = useShell()
+  const admin = useAdmin()
+  const [open, setOpen] = useState(false)
+  const { data, error, reload } = useData<DockerImages>(open ? `/servers/${s.id}/docker-images` : '', ['job'])
+  const old = data?.images.filter((x) => !x.keep) ?? []
+  const kept = data?.images.filter((x) => x.keep) ?? []
+  return (
+    <Panel title="Images" side={open && data && admin && (old.length > 0 || data.cache > 0) && <button className="btn sm dan" disabled={watching} onClick={() => destroy('docker.images', s.id, reload)}>Remove old images…</button>}>
+      {!open ? <div className="pad row between"><span className="grow mu" style={{ minWidth: 220 }}>Every deploy leaves the images of the version before on the disk.</span><button className="btn" onClick={() => setOpen(true)}>Look for old images</button></div>
+        : !data ? <Loading error={error} retry={reload} /> : <>
+          <p className="pad mu">{old.length ? `${old.length} of ${data.images.length} images can go, up to ${bytes(old.reduce((n, x) => n + x.bytes, 0))}. Images share parts, so less may come free.` : 'Every image is in use or kept for going back.'}{data.cache > 0 && ` Building images here left ${bytes(data.cache)} more.`}</p>
+          {data.images.length > 0 && <div className="scroll"><table style={{ minWidth: 620 }}><thead><tr><th>Image</th><th>Size</th><th>Built</th><th /></tr></thead><tbody>{[...old, ...kept].map((x) => (
+            <tr key={x.id}><td className="mono wrap">{x.names.join(', ') || x.id.replace('sha256:', '').slice(0, 12)}</td><td className="sm">{bytes(x.bytes)}</td><td className="sm">{ago(x.at)}</td><td className="sm mu">{x.keep || <Tone level="wa">Can go</Tone>}{!x.keep && x.local && <div>Not from a registry</div>}</td></tr>
+          ))}</tbody></table></div>}
+        </>}
+    </Panel>
+  )
+}
+
+function Containers({ list, base, watching, reload, onLog, onFiles, onStop }: { list: DockerContainer[]; base: string; watching: boolean; reload: () => void; onLog: (target: string) => void; onFiles?: (c: DockerContainer) => void; onStop: (c: DockerContainer) => void }) {
   const { attempt } = useShell()
   const [busy, setBusy] = useState('')
   const act = (c: DockerContainer, action: string) => { setBusy(c.name); attempt(() => post(`${base}/action`, { target: c.name, action }), action === 'start' ? 'Started.' : 'Restarted.').then(() => { setBusy(''); reload() }) }
@@ -58,12 +82,13 @@ function Containers({ list, base, watching, reload, onLog, onStop }: { list: Doc
       <tr key={c.id}><td><b>{c.service || c.name}</b><div className="mono mu wrap">{c.image}</div></td>
         <td><Tone level={busy === c.name ? 'run' : tone(c)}><span className="sm">{c.status}</span></Tone></td><td className="sm">{c.memory > 0 && bytes(c.memory)}</td><td className="mono">{c.ports?.join(', ')}</td>
         <td className="end"><span className="row" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}><button className="btn sm" onClick={() => onLog(c.service || c.name)}>Log</button>
+          {onFiles && c.state === 'running' && <button className="btn sm" onClick={() => onFiles(c)}>Files</button>}
           {c.state === 'running' || c.state === 'restarting' ? <><button className="btn sm" disabled={watching || !!busy} onClick={() => act(c, 'restart')}>Restart</button><button className="btn sm dan" disabled={watching || !!busy} onClick={() => onStop(c)}>Stop…</button></> : <button className="btn sm" disabled={watching || !!busy} onClick={() => act(c, 'start')}>Start</button>}</span></td></tr>
     ))}</tbody></table></div>
   )
 }
 
-const SECTIONS = [['', 'Overview'], ['logs', 'Logs'], ['db', 'Databases'], ['env', 'Env vars'], ['file', 'Compose file'], ['backups', 'Backups'], ['settings', 'Deploy settings']]
+const SECTIONS = [['', 'Overview'], ['logs', 'Logs'], ['db', 'Databases'], ['files', 'Files'], ['env', 'Env vars'], ['file', 'Compose file'], ['backups', 'Backups'], ['settings', 'Deploy settings']]
 
 export function DockerPage({ sid, project, tab }: { sid: string; project: string; tab: string }) {
   const { destroy } = useShell()
@@ -71,6 +96,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
   const admin = useAdmin()
   const { data, error, reload } = useData<{ info: DockerInfo; app: DockerApp | null; server: Server }>(base, ['job', 'server'])
   const [target, setTarget] = useState('')
+  const [inside, setInside] = useState('')
   if (!data) return <><Link href={`/servers/${sid}/docker`} className="sm">← Docker on this server</Link><Loading error={error} retry={reload} /></>
   const { info, app, server: s } = data
   const watching = s.hello.mode === 'watch'
@@ -89,13 +115,13 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       {info.versionConflict && <div className="note wa">The containers disagree on the release. Check each image before deploying or going back.</div>}
       {!!info.missingServices?.length && <div className="note wa">Missing required containers for {info.missingServices.join(', ')}. Check the service and replica counts in Compose.</div>}
       {info.problem && <div className="note wa">The compose file can't be used: {info.problem}. Status, logs and restarts still work.</div>}
-      <nav className="tabs" aria-label="App sections">{SECTIONS.filter(([k]) => k !== 'db' || admin).map(([k, l]) => <Link key={k} href={`${base}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
+      <nav className="tabs" aria-label="App sections">{SECTIONS.filter(([k]) => k !== 'db' && k !== 'files' || admin).map(([k, l]) => <Link key={k} href={`${base}${k && '/' + k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
       {tab === '' && <>
         {!info.problem && <Deploy key={app ? 'saved' : 'new'} base={base} info={info} app={app} watching={watching} />}
         <Panel title="Containers" side={!!info.containers.length && <>
           <Whole base={base} watching={watching} reload={reload} />
           <button className="btn sm dan" disabled={watching} onClick={() => destroy('docker.stop', `${sid}:${project}:`, reload)}>Stop all…</button></>}>
-          {info.containers.length ? <Containers list={info.containers} base={base} watching={watching} reload={reload} onLog={logOf} onStop={(c) => destroy('docker.stop', `${sid}:${project}:${c.name}`, reload)} /> : <div className="empty">Nothing was started yet. Deploy it above.</div>}
+          {info.containers.length ? <Containers list={info.containers} base={base} watching={watching} reload={reload} onLog={logOf} onFiles={admin ? (c) => { setInside(c.name); go(`${base}/files`) } : undefined} onStop={(c) => destroy('docker.stop', `${sid}:${project}:${c.name}`, reload)} /> : <div className="empty">Nothing was started yet. Deploy it above.</div>}
         </Panel>
         {info.containers.some((c) => c.ports?.length) && <p className="mu sm">To give a port its own domain with HTTPS, <Link href="/domains">add a domain</Link> and point it to that port. Leave that out if the app has its own web server on ports 80 and 443.</p>}
         {app && <Panel title="Danger zone"><div className="pad row between"><span className="grow mu" style={{ minWidth: 220 }}>{app.spec.dir.startsWith('/srv/iwos/docker/') ? 'Stops the app and moves its folder to the trash. Its volumes stay.' : 'This app was here before the panel, so the panel can only forget how to deploy it.'}</span>
@@ -104,6 +130,7 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
       {tab === 'logs' && <Panel title="Logs" side={<select className="inp" aria-label="Container" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">All containers</option>{info.containers.map((c) => <option key={c.id} value={c.service || c.name}>{c.service || c.name}</option>)}</select>}>
         <LiveLog key={target} url={`/api${base}/logs?target=${encodeURIComponent(target)}`} /></Panel>}
       {tab === 'db' && <ServerDatabases docker base={base} server={s.name} watching={watching} />}
+      {tab === 'files' && admin && <InsideFiles base={base} list={info.containers} name={inside} set={setInside} />}
       {tab === 'env' && <EnvFile base={base} server={sid} project={project} watching={watching || !admin} />}
       {tab === 'file' && <ComposeFile base={base} watching={watching} />}
       {tab === 'settings' && (info.problem && !app ? <div className="empty">The compose file has to work first.</div> : <Settings key={JSON.stringify(app)} base={base} info={info} app={app} onSaved={reload} />)}
@@ -114,6 +141,18 @@ export function DockerPage({ sid, project, tab }: { sid: string; project: string
         </div>
         {app ? <BackupsPage docker={app} /> : <div className="empty">Save the <Link href={`${base}/settings`}>deploy settings</Link> first; a backup needs them to bring the app back.</div>}
       </>}
+    </>
+  )
+}
+
+function InsideFiles({ base, list, name, set }: { base: string; list: DockerContainer[]; name: string; set: (n: string) => void }) {
+  const up = list.filter((c) => c.state === 'running')
+  const c = up.find((x) => x.name === name) ?? up[0]
+  if (!c) return <div className="empty">No container of this app is running. Its files can be looked at while it runs.</div>
+  return (
+    <>
+      {up.length > 1 && <div><select className="inp" aria-label="Container" value={c.name} onChange={(e) => set(e.target.value)}>{up.map((x) => <option key={x.id} value={x.name}>{x.name}</option>)}</select></div>}
+      <ServerFiles key={c.name} base={base} name={c.service || c.name} container={c.name} />
     </>
   )
 }

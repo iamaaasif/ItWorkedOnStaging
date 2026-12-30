@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ago, api, bytes, go, post, useData, when, type App, type Backups, type DockerApp, type Every, type Job, type Keep, type MailServer, type Plan, type Point, type Product, type Server, type Store } from '../api'
+import { ago, api, bytes, go, post, useData, when, type App, type Backups, type DockerApp, type Every, type Job, type Keep, type MailServer, type OwnDB, type Plan, type Point, type Product, type Server, type Store } from '../api'
 import { Check, Code2FA, Copy, Err, Field, Icon, Link, Loading, Modal, Panel, Tone, useAction, useShell } from '../ui'
 import { ServerSelect } from './Domains'
 
@@ -17,11 +17,12 @@ function planWord(p: Plan) {
 const why: Record<string, string> = { schedule: 'on schedule' }
 
 /** What a backup page is about, when not all of it. */
-interface One { kind: 'app' | 'docker'; id: number }
+interface One { kind: 'app' | 'docker' | 'db'; id: number }
 
-/** All backups, or those of one app. */
-export function BackupsPage({ app: own, docker }: { app?: App; docker?: DockerApp }) {
-  const app: One | undefined = own ? { kind: 'app', id: own.id } : docker && { kind: 'docker', id: docker.id }
+/** All backups, or those of one app or database. */
+export function BackupsPage({ app: own, docker, db }: { app?: App; docker?: DockerApp; db?: OwnDB }) {
+  const app: One | undefined = own ? { kind: 'app', id: own.id } : docker ? { kind: 'docker', id: docker.id } : db && { kind: 'db', id: db.id }
+  const thing = db ? 'database' : 'app'
   const { attempt, watch, destroy, user } = useShell()
   const { data, error, reload } = useData<Backups>(`/backups${app ? `?${app.kind}=${app.id}` : ''}`, ['backup', 'job'])
   const servers = useData<Server[]>('/servers', ['server'])
@@ -42,7 +43,7 @@ export function BackupsPage({ app: own, docker }: { app?: App; docker?: DockerAp
       {unsaved.map((s) => <div key={s.id} className="note wa row between"><span className="grow">Save the recovery key of {s.name} somewhere outside this panel. If the panel is ever lost, the backups can't be opened without it.</span><button className="btn sm" onClick={() => setKey(s)}>Show the key</button></div>)}
       {!stores.length ? <section className="pn empty"><b style={{ color: 'var(--fg)' }}>Add a place for backups</b><span>Cloudflare R2, DigitalOcean Spaces, Amazon S3 or another S3 bucket. Backups are encrypted before they leave the server.</span>{user.role === 'owner' && <button className="btn pri" onClick={() => setAdding(true)}>Add a destination</button>}</section> : <>
         <Panel title="Schedules" side={app && <><button className="btn sm" onClick={() => run({ kind: app.kind, appId: app.id, storeId: plans[0]?.storeId ?? stores[0].id })}>Back up now</button><button className="btn sm" onClick={() => setPlan('new')}><Icon name="plus" size={13} />Schedule</button></>}>
-          {!plans.length ? <div className="empty">{app ? "This app isn't backed up on a schedule." : 'Nothing is backed up on a schedule.'}</div> : <div className="scroll"><table style={{ minWidth: 700 }}><thead><tr><th>What</th><th>When</th><th>Last</th><th>Next</th><th /></tr></thead><tbody>{plans.map((p) => (
+          {!plans.length ? <div className="empty">{app ? `This ${thing} isn't backed up on a schedule.` : 'Nothing is backed up on a schedule.'}</div> : <div className="scroll"><table style={{ minWidth: 700 }}><thead><tr><th>What</th><th>When</th><th>Last</th><th>Next</th><th /></tr></thead><tbody>{plans.map((p) => (
             <tr key={p.id}><td><b>{p.kind === 'mail' ? `Mail on ${p.name}` : p.kind === 'server' ? `Settings of ${p.name}` : p.name}</b><div className="mu sm">to {p.store}</div></td><td>{planWord(p)}</td>
               <td>{p.error ? <Tone level="er"><span className="wrap sm">{p.error}</span></Tone> : p.lastOk ? <Tone level="ok">{ago(p.lastOk)}</Tone> : <span className="mu">Not yet</span>}</td>
               <td className="sm">{p.paused ? <span className="chip wa">Paused</span> : when(p.next)}</td>
@@ -127,7 +128,7 @@ function PlanForm({ old, app, stores, onClose, onDone }: { old?: Plan; app?: One
     const [kind, id] = what.split(':')
     let atHour = f.every === 'hourly' ? 0 : f.every === '6h' ? hour % 6 : hour
     if (f.every === 'weekly') atHour = Array.from({ length: 7 }, (_, d) => d * 24 + hour).find((x) => localTime(x, 'weekly').day === day)!
-    await api('PUT', '/backups/plan', { ...f, kind, appId: kind === 'app' || kind === 'docker' ? +id : 0, serverId: kind === 'mail' || kind === 'server' ? id : '', atHour, keep })
+    await api('PUT', '/backups/plan', { ...f, kind, appId: kind === 'app' || kind === 'docker' || kind === 'db' ? +id : 0, serverId: kind === 'mail' || kind === 'server' ? id : '', atHour, keep })
     onDone()
   }
   const num = (k: keyof Keep, label: string) => <Field label={label}><input className="inp" type="number" min={k === 'last' ? 1 : 0} max={1000} required value={keep[k]} onChange={(e) => setKeep({ ...keep, [k]: +e.target.value })} /></Field>
@@ -180,6 +181,11 @@ function PointModal({ p, servers, onClose, reload }: { p: Point; servers: Server
         {lost && <div className="note wa row between"><span className="grow">The server of this app was destroyed.</span><button className="btn sm pri" onClick={() => setMode('recover')}>Bring it back on another server</button></div>}
         <div className="col tight"><b>Restore as a new app</b><span className="mu sm">Next to the live one, on any server. Good for trying things out.</span><div><button className="btn" onClick={() => { set({ ...f, productId: app?.productId ?? products?.[0]?.id ?? 0, serverId: lost ? '' : home?.id ?? '' }); setMode('copy') }}>Restore as a copy</button></div></div>
         <div className="col tight"><b>Download</b><div className="row"><a className="btn" href={`/api/backups/${p.id}/download?part=files`} download>Files (.zip)</a>{p.detail.dbs?.map((d) => <a key={d.name} className="btn" href={`/api/backups/${p.id}/download?part=${d.name}`} download>{d.name} (.sql)</a>)}</div></div>
+      </>}
+      {p.detail.own && <>
+        <div className="col tight"><b>Put it back over the live database</b><span className="mu sm">What is there now is backed up first.</span><div><button className="btn dan" onClick={() => { onClose(); destroy('db.restore', String(p.id), reload) }}>Restore {p.detail.own.name}…</button></div></div>
+        <div className="col tight"><b>Restore as a new database</b><span className="mu sm">Next to the live one or on another server: open the Databases tab of the server, or the Databases panel of its Docker app, and press Restore a backup.</span></div>
+        <div className="col tight"><b>Download</b><div><a className="btn" href={`/api/backups/${p.id}/download?part=files`} download>{p.detail.own.engine === 'mongo' ? 'For mongorestore (.zip)' : 'As SQL (.sql)'}</a></div></div>
       </>}
       {mode === '' && dk && <>
         <span className="mu sm">{[dk.version && `Version ${dk.version}`, dk.dbs?.length && `databases in ${dk.dbs.map((d) => d.service).join(', ')}`, dk.volumes?.length && `volumes ${dk.volumes.map((v) => v.name).join(', ')}`].filter(Boolean).join(' · ')}</span>

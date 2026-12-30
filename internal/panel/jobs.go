@@ -124,7 +124,7 @@ func scanJob(r *sql.Rows, j *Job) error {
 }
 
 func (p *Panel) job(ctx context.Context, id int64) (*Job, error) {
-	js, err := rows(ctx, p.db, scanJob, "SELECT "+jobCols+" FROM jobs WHERE id=?", id)
+	js, err := rows(ctx, p.db, scanJob, "SELECT "+jobCols+" FROM jobs WHERE id=? AND "+inJobs(ctx), id)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +135,7 @@ func (p *Panel) job(ctx context.Context, id int64) (*Job, error) {
 }
 
 func (p *Panel) handleJobs(w http.ResponseWriter, r *http.Request, s *session) error {
-	js, err := rows(r.Context(), p.db, scanJob, "SELECT "+jobCols+" FROM jobs ORDER BY id DESC LIMIT 100")
+	js, err := rows(r.Context(), p.db, scanJob, "SELECT "+jobCols+" FROM jobs WHERE "+inJobs(r.Context())+" ORDER BY id DESC LIMIT 100")
 	if err != nil {
 		return err
 	}
@@ -145,6 +145,9 @@ func (p *Panel) handleJobs(w http.ResponseWriter, r *http.Request, s *session) e
 func (p *Panel) handleJobCancel(w http.ResponseWriter, r *http.Request, s *session) error {
 	id, err := pathID(r)
 	if err != nil {
+		return err
+	}
+	if _, err := p.job(r.Context(), id); err != nil {
 		return err
 	}
 	p.jobMu.Lock()

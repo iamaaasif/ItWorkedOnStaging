@@ -312,7 +312,10 @@ func TestWordPress(t *testing.T) {
 	b.page("blog.test", "/", 200, "Hello world")
 }
 
-func mailHash(pw string) string { h, _ := bcrypt.GenerateFromPassword([]byte(pw), 10); return string(h) }
+func mailHash(pw string) string {
+	h, _ := bcrypt.GenerateFromPassword([]byte(pw), 10)
+	return string(h)
+}
 
 func TestPHPAndStatic(t *testing.T) {
 	b := newBox(t)

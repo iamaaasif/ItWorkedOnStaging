@@ -83,9 +83,9 @@ export default function Overview() {
     <>
       <div className="row between">
         <h1>{h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'}, {user.name.split(' ')[0]}</h1>
-        <div className="row"><Link className="btn" href="/servers/new"><Icon name="plus" size={14} />Server</Link><Link className="btn pri" href="/apps/new"><Icon name="plus" size={14} />App</Link></div>
+        <div className="row">{!user.limited && <Link className="btn" href="/servers/new"><Icon name="plus" size={14} />Server</Link>}<Link className="btn pri" href="/apps/new"><Icon name="plus" size={14} />App</Link></div>
       </div>
-      {!data.servers.length && (
+      {!data.servers.length && !user.limited && (
         <section className="pn empty"><b style={{ color: 'var(--fg)' }}>Attach your first server</b><span>Run one command on any Ubuntu 22.04 or 24.04 server and it shows up here.</span><Link className="btn pri" href="/servers/new">Attach a server</Link></section>
       )}
       <div className="cards" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))' }}>
@@ -96,7 +96,7 @@ export default function Overview() {
       </div>
       <div className="two">
         <Panel title="Products" side={<Link href="/products" className="sm">All products</Link>}>
-          {data.products.length ? <ProductCards products={data.products} /> : <div className="empty"><span>A product groups its apps and their shared env vars, with production and staging.</span><Link className="btn" href="/products/new">Add a product</Link></div>}
+          {data.products.length ? <ProductCards products={data.products} /> : <div className="empty"><span>A product groups its apps and their shared env vars, with production and staging.</span>{!user.limited && <Link className="btn" href="/products/new">Add a product</Link>}</div>}
         </Panel>
         <Panel title="Needs attention">
           {data.alerts.length ? data.alerts.map((a, i) => (
@@ -107,7 +107,7 @@ export default function Overview() {
           )) : <div className="line"><span className="c-ok"><Icon name="check" /></span>Nothing needs you right now</div>}
         </Panel>
       </div>
-      {data.servers.length > 0 && <Panel title="Servers" side={<Link className="btn sm" href="/servers/new"><Icon name="plus" size={13} />Attach server</Link>}><ServerTable servers={data.servers} /></Panel>}
+      {data.servers.length > 0 && <Panel title="Servers" side={!user.limited && <Link className="btn sm" href="/servers/new"><Icon name="plus" size={13} />Attach server</Link>}><ServerTable servers={data.servers} /></Panel>}
       <Panel title="Activity" side={<Link href="/activity" className="sm">Audit log</Link>}><Activity list={data.activity} /></Panel>
     </>
   )

@@ -29,6 +29,7 @@ export function Platform() {
   const { data: dbs } = useData<AppDatabase[]>('/databases', ['job'])
   const { data, error, reload } = useData<DO>('/do', ['do'])
   const [making, setMaking] = useState(false)
+  const { user } = useShell()
   if (!data) return <Loading error={error} retry={reload} />
   if (!data.connected) return <><h1>DigitalOcean</h1><section className="pn empty"><span>Connect DigitalOcean to see App Platform apps, managed databases and droplets here.</span><Link className="btn pri" href="/settings">Connect</Link></section></>
   return (
@@ -48,11 +49,11 @@ export function Platform() {
             <tr key={d.id}><td><Tone level={d.status === 'online' ? 'ok' : 'wa'}><Link href={`/platform/cluster/${d.id}`}><b>{d.name}</b></Link></Tone><div className="mono mu">{d.size} · {d.num_nodes} {d.num_nodes === 1 ? 'node' : 'nodes'} · {d.region.toUpperCase()}</div></td><td>{d.engine} {d.version}</td><td className="wrap">{usersOf(d, data, dbs ?? []).map((u, i) => <span key={u.href}>{i > 0 && ', '}<Link href={u.href}>{u.name}</Link></span>)}</td></tr>
           ))}</tbody></table></div> : <div className="empty">No managed databases.</div>}
         </Panel>
-        <Panel title="Droplets" side={<button className="btn sm" onClick={() => setMaking(true)}><Icon name="plus" size={13} />Droplet</button>}>
+        {!user.limited && <Panel title="Droplets" side={<button className="btn sm" onClick={() => setMaking(true)}><Icon name="plus" size={13} />Droplet</button>}>
           {data.droplets?.length ? <div className="scroll"><table><thead><tr><th>Droplet</th><th>Size</th><th>Monthly</th></tr></thead><tbody>{data.droplets.map((d) => (
             <tr key={d.id}><td><Tone level={d.status === 'active' ? 'ok' : 'wa'}><b>{d.name}</b></Tone><div className="mono mu">{d.networks.v4?.find((n) => n.type === 'public')?.ip_address} · {d.region.slug.toUpperCase()}</div></td><td>{d.memory / 1024} GB · {d.vcpus} vCPU</td><td>${d.size?.price_monthly}</td></tr>
           ))}</tbody></table></div> : <div className="empty">No droplets.</div>}
-        </Panel>
+        </Panel>}
       </div>
       {making && <NewDroplet onClose={() => setMaking(false)} />}
     </>

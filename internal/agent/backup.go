@@ -349,7 +349,12 @@ func (a *Agent) dumpBackup(ctx context.Context, d wire.BackupDump, emit func(any
 	if d.App != "" {
 		args = []string{"dump", "--no-lock", "--archive", "zip", d.Snapshot + ":" + a.shared(d.App), "/"}
 	}
-	if d.DB != "" {
+	if d.Own { // plain SQL, or MongoDB's folder of BSON files
+		args = []string{"dump", "--no-lock", d.Snapshot, a.ownDumps() + "/dump.sql"}
+		if d.DB == "mongo" {
+			args = []string{"dump", "--no-lock", "--archive", "zip", d.Snapshot + ":" + a.ownDumps() + "/mongo", "/"}
+		}
+	} else if d.DB != "" {
 		args = []string{"dump", "--no-lock", d.Snapshot, a.dumpDir(d.App) + "/" + d.DB + ".sql"}
 	}
 	return rs.Stream(ctx, emitter(emit), args...)

@@ -61,7 +61,7 @@ func (p *Panel) moreAlerts(ctx context.Context) ([]Alert, error) {
 		return nil, err
 	}
 	for _, s := range stores {
-		if !s.KeySaved {
+		if !s.KeySaved && limitOf(ctx) == 0 {
 			out = append(out, Alert{"warning", "Save the recovery key of " + s.Name, "Without it, backups can't be read if this panel is lost.", "/backups"})
 		}
 	}
@@ -74,7 +74,8 @@ func (p *Panel) moreAlerts(ctx context.Context) ([]Alert, error) {
 			out = append(out, Alert{"error", "Mail on " + m.Server + " has a problem", m.Error, "/mail"})
 		}
 	}
-	return out, nil
+	sites, err := p.checkAlerts(ctx)
+	return append(out, sites...), err
 }
 
 func (p *Panel) allAlerts(ctx context.Context) ([]Alert, error) {

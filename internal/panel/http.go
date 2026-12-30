@@ -135,6 +135,12 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 			if err := s.atLeast(roleFor(pat)); err != nil {
 				return err
 			}
+			if s.Limited {
+				r = r.WithContext(withLimit(r.Context(), s.ID))
+				if err := p.admit(r.Context(), pat, r); err != nil {
+					return err
+				}
+			}
 			return h(w, r, s)
 		})
 	}
@@ -188,11 +194,18 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("GET /api/servers/{sid}/cyberpanel/boxes", p.handleCyberBoxes)
 	auth("POST /api/servers/{sid}/cyberpanel/boxes", p.handleCyberBox)
 	auth("PUT /api/servers/{sid}/cyberpanel/boxes", p.handleCyberBox)
+	auth("GET /api/servers/{sid}/running", p.handleRuns)
+	auth("GET /api/servers/{sid}/running/logs", p.handleRunLogs)
+	auth("GET /api/servers/{sid}/running/logs/zip", p.handleRunLogZip)
+	auth("POST /api/servers/{sid}/running/action", p.handleRunAction)
+	auth("POST /api/servers/{sid}/running/update", p.handleRunUpdate)
+	auth("PUT /api/servers/{sid}/running", p.handleRunSave)
 	auth("GET /api/docker", p.handleDockerAll)
 	auth("GET /api/servers/{sid}/docker", p.handleDocker)
 	auth("POST /api/servers/{sid}/docker", p.handleDockerAdd)
 	auth("POST /api/servers/{sid}/docker-install", p.handleDockerInstall)
 	auth("POST /api/servers/{sid}/docker-login", p.handleDockerLogin)
+	auth("GET /api/servers/{sid}/docker-images", p.handleDockerImages)
 	auth("GET /api/servers/{sid}/docker/{project}", p.handleDockerApp)
 	auth("PUT /api/servers/{sid}/docker/{project}", p.handleDockerSave)
 	auth("POST /api/servers/{sid}/docker/{project}/action", p.handleDockerAction)
@@ -204,19 +217,36 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("GET /api/servers/{sid}/db", p.handleDockerDBs)
 	auth("GET /api/servers/{sid}/db/tables", p.handleDockerDBTables)
 	auth("GET /api/servers/{sid}/db/rows", p.handleDockerDBRows)
+	auth("GET /api/servers/{sid}/db/slow", p.handleDockerDBSlow)
 	auth("POST /api/servers/{sid}/db/query", p.handleDockerDBQuery)
 	auth("PUT /api/servers/{sid}/db/login", p.handleDBLogin)
 	auth("DELETE /api/servers/{sid}/db/login", p.handleDBLoginForget)
+	auth("POST /api/servers/{sid}/db/own", p.handleOwnDB)
+	auth("POST /api/servers/{sid}/db/restore", p.handleOwnRestore)
+	auth("POST /api/servers/{sid}/docker/{project}/db/own", p.handleOwnDB)
+	auth("POST /api/servers/{sid}/docker/{project}/db/restore", p.handleOwnRestore)
 	auth("GET /api/servers/{sid}/docker/{project}/db", p.handleDockerDBs)
 	auth("GET /api/servers/{sid}/docker/{project}/db/tables", p.handleDockerDBTables)
 	auth("GET /api/servers/{sid}/docker/{project}/db/rows", p.handleDockerDBRows)
+	auth("GET /api/servers/{sid}/docker/{project}/db/slow", p.handleDockerDBSlow)
 	auth("POST /api/servers/{sid}/docker/{project}/db/query", p.handleDockerDBQuery)
 	auth("PUT /api/servers/{sid}/docker/{project}/db/login", p.handleDBLogin)
 	auth("DELETE /api/servers/{sid}/docker/{project}/db/login", p.handleDBLoginForget)
 	auth("GET /api/servers/{sid}/docker/{project}/file", p.handleDockerFile)
 	auth("PUT /api/servers/{sid}/docker/{project}/file", p.handleDockerFileSave)
 	auth("POST /api/servers/{sid}/update", p.handleAgentUpdate)
+	auth("GET /api/servers/{sid}/files", p.handlePlaces)
+	auth("GET /api/servers/{sid}/files/read", p.handlePlaceRead)
+	auth("GET /api/servers/{sid}/files/size", p.handlePlaceSize)
+	auth("GET /api/servers/{sid}/files/download", p.handlePlaceDownload)
+	auth("GET /api/servers/{sid}/files/zip", p.handlePlaceZip)
+	auth("GET /api/servers/{sid}/docker/{project}/files", p.handlePlaces)
+	auth("GET /api/servers/{sid}/docker/{project}/files/read", p.handlePlaceRead)
+	auth("GET /api/servers/{sid}/docker/{project}/files/size", p.handlePlaceSize)
+	auth("GET /api/servers/{sid}/docker/{project}/files/download", p.handlePlaceDownload)
+	auth("GET /api/servers/{sid}/docker/{project}/files/zip", p.handlePlaceZip)
 	auth("GET /api/servers/{sid}/snapshots", p.handleSnapshots)
+	auth("GET /api/servers/{sid}/usage", p.handleUsage)
 	auth("POST /api/servers/{sid}/snapshots", p.handleSnapshotAdd)
 	auth("PUT /api/servers/{sid}/mail", p.handleMailSetup)
 	auth("GET /api/servers/{sid}/mail/status", p.handleMailStatus)
@@ -230,6 +260,11 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("PUT /api/mail/aliases", p.handleMailAlias)
 	auth("GET /api/mail/check", p.handleMailCheck)
 	auth("POST /api/mail/dns", p.handleMailDNS)
+
+	auth("GET /api/checks", p.handleChecks)
+	auth("POST /api/checks", p.handleCheckAdd)
+	auth("GET /api/checks/{id}", p.handleCheck)
+	auth("PUT /api/checks/{id}", p.handleCheckEdit)
 
 	auth("GET /api/domains", p.handleDomains)
 	auth("POST /api/domains", p.handleDomainAdd)
@@ -252,6 +287,7 @@ func (p *Panel) Handler(ui fs.FS) http.Handler {
 	auth("GET /api/databases", p.handleDatabases)
 	auth("GET /api/databases/{id}/tables", p.handleDBTables)
 	auth("GET /api/databases/{id}/rows", p.handleDBRows)
+	auth("GET /api/databases/{id}/slow", p.handleDBSlow)
 	auth("POST /api/databases/{id}/query", p.handleDBQuery)
 	auth("PUT /api/tags", p.handleTags)
 	auth("GET /api/links", p.handleLinks)
@@ -441,11 +477,14 @@ func (p *Panel) handleLive(w http.ResponseWriter, r *http.Request, s *session) e
 	return st.follow(r.Context(), ch, func(e event) bool {
 		if time.Now().After(next) {
 			next = time.Now().Add(time.Minute)
-			if s, err := p.session(r); err != nil || s == nil {
+			// Somebody whose limit came or went starts over with the right one.
+			if again, err := p.session(r); err != nil || again == nil || again.Limited != s.Limited {
 				return false
 			}
 		}
-		st.sendRaw(e.Topic, e.Data)
+		if p.mayHear(r.Context(), s.Name, e) {
+			st.sendRaw(e.Topic, e.Data)
+		}
 		return true
 	})
 }

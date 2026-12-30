@@ -138,8 +138,9 @@ func TestTeam(t *testing.T) {
 
 	// A new role counts at once.
 	c.reuseCodes()
-	c.want(409, "PUT", "/api/team/1", map[string]string{"role": "viewer", "code": c.code()})
-	c.want(200, "PUT", "/api/team/2", map[string]string{"role": "viewer", "code": c.code()})
+	c.want(409, "PUT", "/api/team/1", map[string]any{"role": "viewer", "everything": true, "code": c.code()})
+	c.want(400, "PUT", "/api/team/2", map[string]any{"role": "viewer", "code": c.code()})
+	c.want(200, "PUT", "/api/team/2", map[string]any{"role": "viewer", "everything": true, "code": c.code()})
 	a.want(403, "POST", "/api/apps/1/deploy", map[string]string{})
 
 	// Addresses on their own.

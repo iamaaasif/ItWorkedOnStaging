@@ -23,8 +23,10 @@ fi
 [ -n "${BOX_KEEP:-}" ] || trap 'docker rm -f "$name" >/dev/null' EXIT
 docker cp -q bin/box.test "$name:/root/box.test"
 docker cp -q bin/helpers "$name:/root/helpers"
+docker cp -q test/existing.sh "$name:/root/"
 # MongoDB isn't in Ubuntu; its image is built on the same releases.
 mongo=mongo:8.0; [ "$ubuntu" = 22.04 ] && mongo=mongo:7.0
 docker run --rm --entrypoint cat "$mongo" /usr/bin/mongod | docker exec -i "$name" sh -c 'cat > /usr/local/bin/mongod; chmod 755 /usr/local/bin/mongod'
+bash test/node.sh "$name"
 docker exec "$name" bash -c 'systemctl is-active -q s3 || systemd-run -q --unit=s3 -p Restart=always /root/helpers 127.0.0.1:9000'
 docker exec -e IWOS_BOX=1 "$name" /root/box.test -test.v -test.run "${1:-.}"

@@ -313,7 +313,7 @@ func readHealth(ctx context.Context, c doClient, id string) ([]doHealth, error) 
 }
 
 func (p *Panel) handleDO(w http.ResponseWriter, r *http.Request, s *session) error {
-	return reply(w, p.doState())
+	return reply(w, p.doFor(r.Context()))
 }
 
 func (p *Panel) handleDOToken(w http.ResponseWriter, r *http.Request, s *session) error {

@@ -4,7 +4,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 
 ## What it does
 
-- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, the SSH port, restarts. Droplet snapshots, and the backups DigitalOcean makes itself. Tags on servers and apps to filter by.
+- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network, and [how they were](#usage-history) over the past year. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, the SSH port, restarts. Droplet snapshots, and the backups DigitalOcean makes itself. Tags on servers and apps to filter by.
 - **Existing servers:** see [below](#servers-that-already-run-something).
 - **Apps:** Node.js, WordPress, PHP and static sites. Apps from Git build into releases, switch over without downtime and roll back to any of the last five. Each app runs as its own Linux user. Scheduled commands per app. A PM2 ecosystem file can fill in a new Node.js app; it is read in the browser, never run.
 - **Docker apps:** see what runs in Docker, with state, memory, ports and logs, and restart it. Deploy a version of a Compose app, go back, change its env vars and compose file, look into its databases, back it up with its volumes and databases, and bring it up on another server. See [below](#docker-apps).
@@ -15,12 +15,13 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Break-in protection:** fail2ban for SSH, website and WordPress logins, scanners and mail, with a list of blocked addresses, blocking and unblocking.
 - **Products:** group apps, App Platform apps and database clusters, with production and staging.
 - **Env vars:** grouped by product, with production and staging kept apart. Shared and per-app values, encrypted secrets, `.env` import, history and undo. Backed up with every app backup and as an encrypted file to download, and restored on their own from either. See [below](#backing-up-env-vars).
-- **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
+- **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash. The rest of a server, and the inside of containers, can be [looked through and downloaded](#files-of-a-server).
+- **Uptime:** the panel opens your sites now and then and tells you when one stops answering. See [below](#uptime).
 - **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps show their size and health, can be deployed, restarted and rolled back, with live logs and a console, and are never deleted. Clusters show which apps use them and the backups DigitalOcean keeps.
-- **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
+- **Alerts** by Discord or email when a server goes offline, a site is down, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built: roles per server or product, deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+Not built: deploy on push, a web terminal on servers, webmail, building Docker images, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
 ## Servers that already run something
 
@@ -53,7 +54,9 @@ The owner invites people under **Settings, Team**, and gives each a role. An inv
 | Change anything else, see secrets and database content, delete | | | Yes | Yes |
 | Team, connected accounts, alerts, backup storage | | | | Yes |
 
-- A role covers all servers and products. A change of role works at once, and removing somebody signs them out at once.
+- A change of role works at once, and removing somebody signs them out at once.
+- **Everything, or some servers and products.** With **Change access** or in the invitation you can limit somebody to the servers and products you tick. A server brings everything on it. A product brings its apps wherever they run, with their domains, databases, backups and env vars, the Docker apps assigned to it, and the App Platform apps linked to it, but not the servers. Setting up a new app needs both its server and its product. What is outside looks as if it didn't exist, also in the activity, the jobs and the alerts. Attaching servers, making products, the connected accounts, alerts, and replacing DNS records that the panel didn't make stay with people who aren't limited.
+- A limit is about what the panel shows and does. Code that a developer deploys can still do on a server what its Linux user can.
 - If the panel only opens from certain addresses, add theirs with the invitation or under **Who can open the panel**. Somebody who is kept out sees the address to send you. An address that came with an invitation goes when that person is removed.
 - Lost password or phone: remove the person and invite them again. There is one owner, who gets back in with [`sudo iwos-panel reset-login`](#looking-after-it).
 
@@ -227,9 +230,20 @@ If the agent is killed or the server loses power during a deploy, the release th
 
 Files that must survive a deploy, such as uploads, belong in `shared/`.
 
+## Apps that were there before
+
+The tab "Node.js and services" of a server lists what runs under PM2, for every user who has one, and your own systemd services. The panel leaves them where they are.
+
+- Restart, start and stop. Stopping asks for the app's name first. "Reload" shows for an app in PM2's cluster mode, which then keeps answering, and for a service that has a reload of its own. After each the panel waits a few seconds and says so if the app doesn't stay up.
+- Logs, live and as a download. "Empty the log" does what `pm2 flush` does for one app, after a second confirmation. Services that log to the server's journal have nothing to empty: the journal is one for all of them.
+- Updates: an owner or admin saves the folder, the commands (the panel suggests them, such as `git pull --ff-only`, `npm ci`, `npm run build`), what to do after and a health check, with a 2FA code. Developers can then press Update. The commands run as whoever owns the folder. If something fails in a Git folder, the commit from before comes back, unless a file that somebody changed on the server is in the way.
+- The agent talks to PM2 over its own socket. It never starts a PM2, and `pm2 list` over SSH shows the same.
+
+On a watch-only server you can look at them and read the logs, nothing more. Apps in Docker are on the Docker tab.
+
 ## Looking into databases
 
-The Databases tab of a server shows PostgreSQL, MySQL, MariaDB and MongoDB that run directly on it, whoever installed them. Those in Docker are on the Docker tab. It is for the owner and admins, only reads, and works on a watch-only server.
+The Databases tab of a server shows PostgreSQL, MySQL, MariaDB and MongoDB that run directly on it, whoever installed them. Those in Docker are on the Docker tab. It is for the owner and admins, and works on a watch-only server. Looking only ever reads; [changes and backups](#changing-and-backing-them-up) are separate.
 
 | | How the agent gets in |
 | --- | --- |
@@ -242,6 +256,57 @@ If a database wants another login, press **Enter login**. A user that can only r
 - PostgreSQL, MySQL and MariaDB get a read-only session and take read-only SQL, with the same limits as [in Docker](#docker-apps).
 - MongoDB has no read-only session, so the agent can only send it commands that read. Documents can be searched by field or with a filter in MongoDB's own language, as JSON. `$where` and other operators that run JavaScript are refused, and there is no box for commands or aggregations.
 - MongoDB that accepts only TLS connections can't be opened yet.
+
+### Slow queries
+
+Below the tables, **Slow queries** shows what runs in a database right now, and which queries take the most time, in all or each. The panel only reads numbers that the database keeps itself and turns nothing on. If there are none, it says what would give them.
+
+| | Where it comes from |
+| --- | --- |
+| PostgreSQL | The extension `pg_stat_statements`. It has to be in `shared_preload_libraries`, which takes a restart, and be created in the database |
+| MySQL | `performance_schema`, on by default |
+| MariaDB | `performance_schema`, off by default. It takes some memory |
+| MongoDB 4.4 or newer | The last lines of its log, where it notes what takes longer than 100 ms. The login needs the role `clusterMonitor` |
+| MongoDB before 4.4 | Its profiler, while that is on |
+
+The list has no values from the queries. What runs right now is shown with them.
+
+### Changing and backing them up
+
+Both work for databases in Docker and for those directly on a server, once the server isn't watch-only.
+
+**Backups** press the button next to a database, or give it a schedule under Backups. PostgreSQL, MySQL and MariaDB are dumped with the tools of the database itself, so a backup is from one moment in time. MongoDB is read collection by collection, with its indexes, and written in the format of `mongodump`. Everything goes encrypted to your backup storage. A restore either replaces the database, after making a backup of how it is now, or makes a new one next to it, also from a backup of another database of the same kind. The download is an SQL file, or a zip for MongoDB that `mongorestore` reads.
+
+**Changes** take one statement: `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, or a change to a table. For MongoDB a form adds, changes or removes documents, or removes a collection. You see how many rows or documents it hits, type what it does and enter a 2FA code. The panel makes a backup first and doesn't go on if that fails. Dropping a database isn't possible, and neither is reaching another database, the database's own tables, files or programs.
+
+- A PostgreSQL database is restored beside the live one and then takes its place, so a failed restore leaves everything as it was. MySQL is tried in a copy first, but the tables are empty while the real one is filled. MongoDB is empty while it is filled too. If that fails, the backup made just before goes back.
+- Both need free disk space of about the size of the database, on the server. The agent checks.
+- A MongoDB backup isn't from one single moment if something writes meanwhile. Its users belong to the whole server, so they aren't in the backup of one database.
+- PostgreSQL statements run as the owner of the table, not as an administrator. In MySQL and MongoDB they run with the login that the panel found or that you entered.
+
+## Files of a server
+
+The Files tab of a server and of a Docker app looks through folders, shows text files and downloads files and whole folders as a zip. It is for the owner and admins, takes a 2FA code before it shows what is in a file, and works on a watch-only server, as it never writes.
+
+- Inside a container you see what the container sees, also when its image has no shell. The container has to run.
+- These stay closed: the panel's and the agent's own data, the files with the server's password hashes, private keys, and what isn't really a file, such as `/proc`. Other files can hold secrets too, such as `.env`, so be careful whom you make an admin.
+- A folder download is made while it is sent and needs no space on the server. One runs at a time per server, up to 10 GB and 300,000 files. What had to be left out is listed in the zip.
+- Links are shown and not followed into other places by a download.
+- To change files, use the Files tab of an app that the panel made.
+
+## Uptime
+
+Under Uptime, add an address or pick from your domains, and how often to look: every minute to every hour. The panel opens it as a visitor would. An answer of 400 or higher, a certificate that isn't valid, no answer within 15 seconds, or a page without the text that you gave means it is down.
+
+- After a failure the panel looks again half a minute later. Only a second failure counts as an outage and sends an alert, and another one follows when the site is back.
+- A certificate that ends within 7 days gives an alert too, whoever made it.
+- The history keeps 100 days of answers and a year of outages.
+- The panel looks from its own server. While that is off nobody looks, and that time counts neither as up nor as down.
+- Only addresses on the public internet can be checked, so that a check can't be used to look around inside the panel's network.
+
+## Usage history
+
+A server's page shows its CPU, memory, disk and network over 24 hours, 7 days, 30 days or a year, as charts or a table. The panel writes one line every 5 minutes for each server, keeps those for 3 days, one per hour for 100 days and one per day for 2 years. That is about 0.5 MB for a server. The time that a server was offline stays empty.
 
 ## Docker apps
 
@@ -268,14 +333,15 @@ If a rollback fails or the agent restarts during a release, the agent checks the
 - One query runs at a time on a server, stops after 10 seconds, and shows at most 200 rows and 16 MB.
 - The login is the container's main one, so it sees rows that row level security hides from the app. A view runs its functions with that login too.
 - What is opened and every statement is in the audit log.
-- SQL that changes these databases isn't possible in the panel. PostgreSQL, MySQL and MariaDB that keep their files outside the usual folders, such as Bitnami's images, aren't found.
+- [Changes and backups](#changing-and-backing-them-up) of a single database are separate from looking. PostgreSQL, MySQL and MariaDB that keep their files outside the usual folders, such as Bitnami's images, aren't found.
 
 - Containers are replaced in place, so an app can be off for a few seconds during a deploy.
 - If a release fails, what ran before comes back, including services that were stopped at the time.
 - Going back changes containers only. What a migration did to the database stays.
 - Env vars are the lines of the app's own `.env`, and only there. If the app doesn't come up with a change, the file is put back. The same goes for the compose file.
-- A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
-- Volumes are never deleted, and old images stay until you run `docker image prune` yourself.
+- A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. MongoDB is dumped with its users too. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
+- Volumes are never deleted, and old images stay until somebody removes them.
+- "Look for old images" on the Docker tab lists every image, its size and why it stays. "Remove old images" shows what goes and asks for the server's name first. These always stay: images of a container, also a stopped one; the last 5 versions of each app that the panel can go back to; the 2 versions before the one in use, for apps that something else deploys; and newer versions that nothing runs yet. An image that didn't come from a registry can't be downloaded again, so removing one takes a 2FA code too. What building images left behind goes with them. Volumes and containers are never touched.
 - A registry login is kept by Docker in root's home, as `docker login` does.
 - Docker opens published ports past the firewall. Write `127.0.0.1:4000:4000` for one that only the server itself should reach.
 

@@ -60,7 +60,7 @@ func (p *Panel) mailServers(ctx context.Context) ([]MailServer, error) {
 			return err
 		}
 		return json.Unmarshal([]byte(text), &m.Relay)
-	}, "SELECT m.server_id,s.name,m.host,m.relay,m.status,m.error FROM mail_servers m JOIN servers s ON s.id=m.server_id ORDER BY s.name")
+	}, "SELECT m.server_id,s.name,m.host,m.relay,m.status,m.error FROM mail_servers m JOIN servers s ON s.id=m.server_id WHERE "+inServers(ctx, "m.server_id")+" ORDER BY s.name")
 	if err != nil {
 		return nil, err
 	}
@@ -826,6 +826,9 @@ func runMailDomainDelete(p *Panel, ctx context.Context, s *session, target strin
 
 func (p *Panel) queued(ctx context.Context, target string) (string, *wire.QueuedMail, error) {
 	server, id, _ := strings.Cut(target, ":")
+	if _, err := p.server(ctx, server); err != nil {
+		return "", nil, err
+	}
 	var st wire.MailStatus
 	if err := p.quick(ctx, server, wire.OpMailStatus, nil, &st); err != nil {
 		return "", nil, err

@@ -3,8 +3,10 @@ package panel
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -43,8 +45,11 @@ type Panel struct {
 	ca    *pki.CA
 	bus   bus
 	hub   hub
-	tries throttle
-	do    doSync
+	usage usageBook
+
+	siteRoots *x509.CertPool // only tests set it
+	tries     throttle
+	do        doSync
 
 	ctx     context.Context
 	stop    context.CancelFunc
@@ -112,6 +117,8 @@ func Open(cfg Config, log *slog.Logger) (*Panel, error) {
 	p.background(p.renewCerts, 10*time.Minute)
 	p.background(p.runPlans, time.Minute)
 	p.background(p.tellAlerts, time.Minute)
+	p.background(p.writeUsage, 5*time.Minute)
+	p.background(p.runChecks, 5*time.Second)
 	return p, nil
 }
 
@@ -123,6 +130,9 @@ func (p *Panel) SetupToken() string { return p.setupToken }
 func (p *Panel) Close() error {
 	p.stop()
 	p.wg.Wait()
+	if err := p.writeUsage(context.Background()); err != nil {
+		p.Log.Error("usage", "err", err)
+	}
 	return p.db.Close()
 }
 
@@ -146,7 +156,6 @@ func (p *Panel) background(fn func(context.Context) error, every time.Duration) 
 // clean removes what has outlived its use.
 func (p *Panel) clean(ctx context.Context) error {
 	t := now()
-	const day = 86400
 	purge := t - wire.TrashDays*day
 	if err := p.purgeApps(ctx, purge); err != nil {
 		return err
@@ -164,7 +173,7 @@ func (p *Panel) clean(ctx context.Context) error {
 			return fmt.Errorf("clean: %w", err)
 		}
 	}
-	return nil
+	return errors.Join(p.cleanUsage(ctx), p.cleanChecks(ctx))
 }
 
 // purgeApps forgets apps whose time in the trash is over. Their backups stay
