@@ -143,8 +143,36 @@ function Tables({ src }: { src: Source }) {
         </Panel>
         {table ? <Rows key={table} src={src} table={table} onChanged={load} /> : <section className="pn empty">{mongo ? 'Pick a collection to see its documents.' : 'Pick a table to see its rows.'}</section>}
       </div>
+      <Slow src={src} />
       {!mongo && <Query src={src} onChanged={load} />}
     </>
+  )
+}
+
+interface SlowList { running: { query: string; secs: number; user: string; state: string }[]; queries: { query: string; calls: number; avg: number; max: number; total: number; rows: number; read: number; note: string }[]; source: string; missing: string }
+const took = (ms: number) => ms < 1 ? '< 1 ms' : ms < 1000 ? `${Math.round(ms)} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : ms < 3600000 ? `${Math.round(ms / 60000)} min` : `${(ms / 3600000).toFixed(1)} h`
+
+/** What keeps the database busy. Only asked for when somebody wants to know. */
+function Slow({ src }: { src: Source }) {
+  const [d, setD] = useState<SlowList | null>(null)
+  const [by, setBy] = useState<'total' | 'avg'>('total')
+  const [open, setOpen] = useState('')
+  const act = useAction()
+  const load = () => act.run(async () => setD(await get<SlowList>(`${src.base}/slow?${src.query}`)))
+  const list = d ? [...d.queries].sort((a, b) => b[by] - a[by]).slice(0, 50) : []
+  const text = (q: string) => <button className="link mono wrap" style={{ color: 'inherit' }} aria-expanded={open === q} onClick={() => setOpen(open === q ? '' : q)}>{open === q || q.length < 160 ? q : q.slice(0, 160) + '…'}</button>
+  return (
+    <Panel title="Slow queries" side={d ? <div className="row"><button className={`btn sm ${by === 'total' ? 'pri' : ''}`} aria-pressed={by === 'total'} onClick={() => setBy('total')}>Most time in all</button><button className={`btn sm ${by === 'avg' ? 'pri' : ''}`} aria-pressed={by === 'avg'} onClick={() => setBy('avg')}>Slowest each</button><button className="btn sm" disabled={act.busy} onClick={load}>Refresh</button></div> : <button className="btn sm" disabled={act.busy} onClick={load}>{act.busy ? 'Looking…' : 'Show'}</button>}>
+      <Err text={act.error} />
+      {!d ? <p className="mu sm pad">What runs right now, and which queries take the most time. The numbers are ones that the database keeps itself.</p> : <>
+        {d.running.length > 0 && <div className="scroll"><table><thead><tr><th>Running now</th><th>For</th><th>State</th></tr></thead><tbody>{d.running.map((q, i) => <tr key={i}><td>{text(q.query)}</td><td className="mono" style={{ whiteSpace: 'nowrap' }}>{took(q.secs * 1000)}</td><td className="sm">{q.state}{q.user && <div className="mu">{q.user}</div>}</td></tr>)}</tbody></table></div>}
+        {d.missing ? <p className="note" style={{ margin: 16 }}>{d.missing}</p> : !list.length ? <div className="empty">Nothing slow is noted.</div>
+          : <div className="scroll" style={{ maxHeight: 520 }}><table><thead><tr><th>Query</th><th>Runs</th><th>Average</th><th>Slowest</th><th>In all</th><th>Rows</th></tr></thead><tbody>{list.map((q) => <tr key={q.query}>
+            <td>{text(q.query)}{q.note && <div className="c-wa sm">{q.note[0].toUpperCase() + q.note.slice(1)}</div>}</td><td className="mono">{q.calls.toLocaleString()}</td><td className="mono" style={{ whiteSpace: 'nowrap' }}>{took(q.avg)}</td><td className="mono" style={{ whiteSpace: 'nowrap' }}>{took(q.max)}</td><td className="mono" style={{ whiteSpace: 'nowrap' }}>{took(q.total)}</td><td className="mono" style={{ whiteSpace: 'nowrap' }}>{q.rows.toLocaleString()}{q.read >= 0 && ` of ${q.read.toLocaleString()}`}</td>
+          </tr>)}</tbody></table></div>}
+        <p className="mu sm pad">{d.source} {!d.missing && list.length > 0 && 'Values are left out. Rows are given back, and looked at where the database says so, on average. '}{!d.running.length && 'Nothing runs at the moment.'}</p>
+      </>}
+    </Panel>
   )
 }
 

@@ -4,7 +4,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 
 ## What it does
 
-- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, the SSH port, restarts. Droplet snapshots, and the backups DigitalOcean makes itself. Tags on servers and apps to filter by.
+- **Servers:** attach an Ubuntu 22.04 or 24.04 server with one command, or create a DigitalOcean droplet that attaches itself. Live CPU, memory, disk and network, and [how they were](#usage-history) over the past year. Install Nginx, PHP 8.1 to 8.5, MariaDB and Redis. Firewall, SSH with keys only, automatic security updates, swap, time zone, the SSH port, restarts. Droplet snapshots, and the backups DigitalOcean makes itself. Tags on servers and apps to filter by.
 - **Existing servers:** see [below](#servers-that-already-run-something).
 - **Apps:** Node.js, WordPress, PHP and static sites. Apps from Git build into releases, switch over without downtime and roll back to any of the last five. Each app runs as its own Linux user. Scheduled commands per app. A PM2 ecosystem file can fill in a new Node.js app; it is read in the browser, never run.
 - **Docker apps:** see what runs in Docker, with state, memory, ports and logs, and restart it. Deploy a version of a Compose app, go back, change its env vars and compose file, look into its databases, back it up with its volumes and databases, and bring it up on another server. See [below](#docker-apps).
@@ -15,12 +15,13 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Break-in protection:** fail2ban for SSH, website and WordPress logins, scanners and mail, with a list of blocked addresses, blocking and unblocking.
 - **Products:** group apps, App Platform apps and database clusters, with production and staging.
 - **Env vars:** grouped by product, with production and staging kept apart. Shared and per-app values, encrypted secrets, `.env` import, history and undo. Backed up with every app backup and as an encrypted file to download, and restored on their own from either. See [below](#backing-up-env-vars).
-- **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash.
+- **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash. The rest of a server, and the inside of containers, can be [looked through and downloaded](#files-of-a-server).
+- **Uptime:** the panel opens your sites now and then and tells you when one stops answering. See [below](#uptime).
 - **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps show their size and health, can be deployed, restarted and rolled back, with live logs and a console, and are never deleted. Clusters show which apps use them and the backups DigitalOcean keeps.
-- **Alerts** by Discord or email when a server goes offline, a disk fills up, or a deploy, backup or certificate fails.
+- **Alerts** by Discord or email when a server goes offline, a site is down, a disk fills up, or a deploy, backup or certificate fails.
 - **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
 
-Not built: deploy on push, a web terminal on servers, webmail, building Docker images, clearing out old ones, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
+Not built: deploy on push, a web terminal on servers, webmail, building Docker images, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
 ## Servers that already run something
 
@@ -256,6 +257,20 @@ If a database wants another login, press **Enter login**. A user that can only r
 - MongoDB has no read-only session, so the agent can only send it commands that read. Documents can be searched by field or with a filter in MongoDB's own language, as JSON. `$where` and other operators that run JavaScript are refused, and there is no box for commands or aggregations.
 - MongoDB that accepts only TLS connections can't be opened yet.
 
+### Slow queries
+
+Below the tables, **Slow queries** shows what runs in a database right now, and which queries take the most time, in all or each. The panel only reads numbers that the database keeps itself and turns nothing on. If there are none, it says what would give them.
+
+| | Where it comes from |
+| --- | --- |
+| PostgreSQL | The extension `pg_stat_statements`. It has to be in `shared_preload_libraries`, which takes a restart, and be created in the database |
+| MySQL | `performance_schema`, on by default |
+| MariaDB | `performance_schema`, off by default. It takes some memory |
+| MongoDB 4.4 or newer | The last lines of its log, where it notes what takes longer than 100 ms. The login needs the role `clusterMonitor` |
+| MongoDB before 4.4 | Its profiler, while that is on |
+
+The list has no values from the queries. What runs right now is shown with them.
+
 ### Changing and backing them up
 
 Both work for databases in Docker and for those directly on a server, once the server isn't watch-only.
@@ -268,6 +283,30 @@ Both work for databases in Docker and for those directly on a server, once the s
 - Both need free disk space of about the size of the database, on the server. The agent checks.
 - A MongoDB backup isn't from one single moment if something writes meanwhile. Its users belong to the whole server, so they aren't in the backup of one database.
 - PostgreSQL statements run as the owner of the table, not as an administrator. In MySQL and MongoDB they run with the login that the panel found or that you entered.
+
+## Files of a server
+
+The Files tab of a server and of a Docker app looks through folders, shows text files and downloads files and whole folders as a zip. It is for the owner and admins, takes a 2FA code before it shows what is in a file, and works on a watch-only server, as it never writes.
+
+- Inside a container you see what the container sees, also when its image has no shell. The container has to run.
+- These stay closed: the panel's and the agent's own data, the files with the server's password hashes, private keys, and what isn't really a file, such as `/proc`. Other files can hold secrets too, such as `.env`, so be careful whom you make an admin.
+- A folder download is made while it is sent and needs no space on the server. One runs at a time per server, up to 10 GB and 300,000 files. What had to be left out is listed in the zip.
+- Links are shown and not followed into other places by a download.
+- To change files, use the Files tab of an app that the panel made.
+
+## Uptime
+
+Under Uptime, add an address or pick from your domains, and how often to look: every minute to every hour. The panel opens it as a visitor would. An answer of 400 or higher, a certificate that isn't valid, no answer within 15 seconds, or a page without the text that you gave means it is down.
+
+- After a failure the panel looks again half a minute later. Only a second failure counts as an outage and sends an alert, and another one follows when the site is back.
+- A certificate that ends within 7 days gives an alert too, whoever made it.
+- The history keeps 100 days of answers and a year of outages.
+- The panel looks from its own server. While that is off nobody looks, and that time counts neither as up nor as down.
+- Only addresses on the public internet can be checked, so that a check can't be used to look around inside the panel's network.
+
+## Usage history
+
+A server's page shows its CPU, memory, disk and network over 24 hours, 7 days, 30 days or a year, as charts or a table. The panel writes one line every 5 minutes for each server, keeps those for 3 days, one per hour for 100 days and one per day for 2 years. That is about 0.5 MB for a server. The time that a server was offline stays empty.
 
 ## Docker apps
 

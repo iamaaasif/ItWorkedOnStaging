@@ -56,6 +56,23 @@ func (p *Panel) handleDBRows(w http.ResponseWriter, r *http.Request, s *session)
 	return reply(w, out)
 }
 
+func (p *Panel) handleDBSlow(w http.ResponseWriter, r *http.Request, s *session) error {
+	d, a, err := p.browse(r, s)
+	if err != nil {
+		return err
+	}
+	sv, err := p.server(noLimit(r.Context()), a.ServerID)
+	if err != nil {
+		return err
+	}
+	var out wire.DBSlow
+	if err := tooOld(sv, p.within(r.Context(), waitQuery, a.ServerID, wire.OpDBSlow, d.wire(), &out)); err != nil {
+		return err
+	}
+	p.log(r, s, "database.slow", a.Name, d.Name)
+	return reply(w, out)
+}
+
 // handleDBQuery runs a statement that can only read. The database itself sees
 // to that: the session is read only.
 func (p *Panel) handleDBQuery(w http.ResponseWriter, r *http.Request, s *session) error {

@@ -74,7 +74,8 @@ func (p *Panel) moreAlerts(ctx context.Context) ([]Alert, error) {
 			out = append(out, Alert{"error", "Mail on " + m.Server + " has a problem", m.Error, "/mail"})
 		}
 	}
-	return out, nil
+	sites, err := p.checkAlerts(ctx)
+	return append(out, sites...), err
 }
 
 func (p *Panel) allAlerts(ctx context.Context) ([]Alert, error) {

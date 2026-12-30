@@ -130,12 +130,21 @@ func (p *Panel) handleFileDownload(w http.ResponseWriter, r *http.Request, s *se
 		return err
 	}
 	name := r.URL.Query().Get("path")
-	var c wire.FileChunk
-	if err := p.quick(r.Context(), a.ServerID, wire.OpFileRead, wire.FileRead{App: a.Name, Path: name, Limit: filePiece}, &c); err != nil {
+	return p.download(w, r, path.Base(wire.CleanRel(name)), func(at int64) (c wire.FileChunk, err error) {
+		err = p.quick(r.Context(), a.ServerID, wire.OpFileRead, wire.FileRead{App: a.Name, Path: name, Offset: at, Limit: filePiece}, &c)
+		return
+	}, func() { p.log(r, s, "file.download", a.Name, wire.CleanRel(name)) })
+}
+
+// download passes a file on, piece by piece. started runs once the first one
+// has come.
+func (p *Panel) download(w http.ResponseWriter, r *http.Request, name string, read func(at int64) (wire.FileChunk, error), started func()) error {
+	c, err := read(0)
+	if err != nil {
 		return err
 	}
-	p.log(r, s, "file.download", a.Name, wire.CleanRel(name))
-	attachment(w, path.Base(wire.CleanRel(name)))
+	started()
+	attachment(w, name)
 	w.Header().Set("Content-Length", strconv.FormatInt(c.Size, 10))
 	rc := http.NewResponseController(w)
 	size, sent := c.Size, int64(0)
@@ -151,9 +160,8 @@ func (p *Panel) handleFileDownload(w http.ResponseWriter, r *http.Request, s *se
 		if sent >= size || len(c.Data) == 0 {
 			return nil
 		}
-		c = wire.FileChunk{}
-		if err := p.quick(r.Context(), a.ServerID, wire.OpFileRead, wire.FileRead{App: a.Name, Path: name, Offset: sent, Limit: filePiece}, &c); err != nil {
-			p.Log.Warn("download cut off", "app", a.Name, "err", err)
+		if c, err = read(sent); err != nil {
+			p.Log.Warn("download cut off", "name", name, "err", err)
 			panic(http.ErrAbortHandler) // so the browser knows it is incomplete
 		}
 	}

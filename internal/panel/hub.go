@@ -311,6 +311,7 @@ func (p *Panel) agentEvent(id string, l *link, op string, body json.RawMessage) 
 		l.metrics = &m
 		p.hub.mu.Unlock()
 		p.hub.series(id).add(m)
+		p.usage.add(id, m)
 		p.bus.publish("metrics", map[string]any{"id": id, "metrics": m})
 	}
 }

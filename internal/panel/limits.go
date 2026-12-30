@@ -143,10 +143,12 @@ var limitedRoute = map[string]bool{
 	"GET /api/domains": true, "POST /api/domains": true, "PUT /api/domains/{id}": true, "POST /api/domains/{id}/retry": true,
 	"GET /api/cloudflare": true,
 
+	"GET /api/checks": true, "POST /api/checks": true, "GET /api/checks/{id}": true, "PUT /api/checks/{id}": true,
+
 	"GET /api/backups": true, "POST /api/backups/run": true, "PUT /api/backups/plan": true, "POST /api/backups/{id}/copy": true,
 	"POST /api/backups/{id}/recover": true, "POST /api/backups/{id}/docker": true, "GET /api/backups/{id}/download": true,
 
-	"GET /api/databases": true, "GET /api/databases/{id}/tables": true, "GET /api/databases/{id}/rows": true, "POST /api/databases/{id}/query": true,
+	"GET /api/databases": true, "GET /api/databases/{id}/tables": true, "GET /api/databases/{id}/rows": true, "GET /api/databases/{id}/slow": true, "POST /api/databases/{id}/query": true,
 
 	"GET /api/products": true, "GET /api/products/{id}": true, "PUT /api/products/{id}": true,
 
@@ -172,26 +174,32 @@ var limitedRoute = map[string]bool{
 // The compose file, the deploy settings and the .env that it reads can reach
 // the whole server, so those aren't here.
 var productDocker = map[string]bool{
-	"GET /api/servers/{sid}/docker/{project}":             true,
-	"POST /api/servers/{sid}/docker/{project}/action":     true,
-	"POST /api/servers/{sid}/docker/{project}/deploy":     true,
-	"GET /api/servers/{sid}/docker/{project}/logs":        true,
-	"GET /api/servers/{sid}/docker/{project}/env":         true,
-	"GET /api/servers/{sid}/docker/{project}/env/reveal":  true,
-	"GET /api/servers/{sid}/docker/{project}/db":          true,
-	"GET /api/servers/{sid}/docker/{project}/db/tables":   true,
-	"GET /api/servers/{sid}/docker/{project}/db/rows":     true,
-	"POST /api/servers/{sid}/docker/{project}/db/query":   true,
-	"PUT /api/servers/{sid}/docker/{project}/db/login":    true,
-	"DELETE /api/servers/{sid}/docker/{project}/db/login": true,
-	"POST /api/servers/{sid}/docker/{project}/db/own":     true,
-	"POST /api/servers/{sid}/docker/{project}/db/restore": true,
+	"GET /api/servers/{sid}/docker/{project}":                true,
+	"POST /api/servers/{sid}/docker/{project}/action":        true,
+	"POST /api/servers/{sid}/docker/{project}/deploy":        true,
+	"GET /api/servers/{sid}/docker/{project}/logs":           true,
+	"GET /api/servers/{sid}/docker/{project}/env":            true,
+	"GET /api/servers/{sid}/docker/{project}/env/reveal":     true,
+	"GET /api/servers/{sid}/docker/{project}/db":             true,
+	"GET /api/servers/{sid}/docker/{project}/db/tables":      true,
+	"GET /api/servers/{sid}/docker/{project}/db/rows":        true,
+	"GET /api/servers/{sid}/docker/{project}/db/slow":        true,
+	"POST /api/servers/{sid}/docker/{project}/db/query":      true,
+	"PUT /api/servers/{sid}/docker/{project}/db/login":       true,
+	"DELETE /api/servers/{sid}/docker/{project}/db/login":    true,
+	"POST /api/servers/{sid}/docker/{project}/db/own":        true,
+	"POST /api/servers/{sid}/docker/{project}/db/restore":    true,
+	"GET /api/servers/{sid}/docker/{project}/files":          true,
+	"GET /api/servers/{sid}/docker/{project}/files/read":     true,
+	"GET /api/servers/{sid}/docker/{project}/files/size":     true,
+	"GET /api/servers/{sid}/docker/{project}/files/download": true,
+	"GET /api/servers/{sid}/docker/{project}/files/zip":      true,
 }
 
 // limitedKind lists the destructive actions that make sense for limited
 // people. Each looks its target up in the usual way, so it has to be theirs.
 var limitedKind = map[string]bool{
-	"app.delete": true, "app.unprotect": true, "backup.delete": true, "backup.restore": true, "cyberpanel.box": true, "cyberpanel.site": true,
+	"app.delete": true, "app.unprotect": true, "backup.delete": true, "backup.restore": true, "check.remove": true, "cyberpanel.box": true, "cyberpanel.site": true,
 	"database.remove": true, "database.sql": true, "docker.images": true, "docker.remove": true, "docker.restore": true, "docker.stop": true,
 	"db.restore": true, "db.sql": true, "db.mongo": true, "domain.remove": true, "run.stop": true, "run.logs": true,
 	"mail.restore": true, "mail.alias": true, "mail.box": true, "mail.domain": true, "mail.queue": true, "plan.delete": true,
@@ -262,7 +270,7 @@ func (p *Panel) mayHear(ctx context.Context, name string, e event) bool {
 	case "audit":
 		return json.Unmarshal(e.Data, &v) == nil && v.Who == name
 	}
-	return e.Topic == "backup" || e.Topic == "do" || e.Topic == "domain"
+	return e.Topic == "backup" || e.Topic == "do" || e.Topic == "domain" || e.Topic == "check"
 }
 
 // --- who is limited to what

@@ -227,6 +227,20 @@ func (p *Panel) handleDockerDBRows(w http.ResponseWriter, r *http.Request, s *se
 	return reply(w, out)
 }
 
+func (p *Panel) handleDockerDBSlow(w http.ResponseWriter, r *http.Request, s *session) error {
+	on, err := p.dbRef(r, s)
+	if err != nil {
+		return err
+	}
+	var out wire.DBSlow
+	sv, err := p.dockerRead(r, s, wire.OpDockerDBSlow, on, &out)
+	if err != nil {
+		return err
+	}
+	p.log(r, s, "database.slow", sv.Name+", "+on.Container, on.Name)
+	return reply(w, out)
+}
+
 func (p *Panel) handleDockerDBQuery(w http.ResponseWriter, r *http.Request, s *session) error {
 	in, err := decode[struct{ SQL string }](r)
 	if err != nil {

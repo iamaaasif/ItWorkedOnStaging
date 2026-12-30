@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { ago, api, bytes, get, pct, post, span, useData, useLive, type App, type Metrics, type Server, type Service } from '../api'
 import { Copy, Err, Field, Icon, Link, Loading, Panel, Tags, Tone, useAction, useAdmin, useFilter, useShell } from '../ui'
+import { UsageHistory } from './Chart'
 import { AppTable } from './Apps'
 import { ServerTable, serverTone } from './Overview'
 import { ServerDatabases } from './Browse'
 import { DockerTab } from './Docker'
 import { RunningTab } from './Running'
+import { ServerFiles } from './ServerFiles'
 import { CyberTab } from './CyberPanel'
 import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
 
@@ -83,7 +85,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
   if (!data) return <Loading error={error} retry={reload} />
   const s = data.server, m = s.online ? s.metrics : null, h = data.history
   const watching = s.hello.mode === 'watch'
-  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['running', 'Node.js and services'], ['existing', 'Already here'], ['docker', 'Docker'], ...(admin ? [['databases', 'Databases']] : []), ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
+  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['running', 'Node.js and services'], ['existing', 'Already here'], ['docker', 'Docker'], ...(admin ? [['databases', 'Databases'], ['files', 'Files']] : []), ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
   const stat = (label: string, value: string, list: number[], max: number) => (
     <div className="pn stat">{label}<b style={{ fontSize: 20 }}>{value}</b><Spark list={list} max={max} /></div>
   )
@@ -107,6 +109,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
       {s.online && tab === 'running' && <RunningTab s={s} watching={watching} />}
       {s.online && tab === 'existing' && <SurveyTab s={s} />}
       {s.online && admin && tab === 'databases' && <ServerDatabases base={`/servers/${s.id}`} server={s.name} watching={watching} />}
+      {s.online && admin && tab === 'files' && <ServerFiles base={`/servers/${s.id}`} name={s.name} />}
       {s.online && tab === 'docker' && <DockerTab s={s} watching={watching} />}
       {s.online && tab === 'cyberpanel' && <CyberTab s={s} watching={watching} />}
       {s.droplet && tab === 'snapshots' && <SnapshotTab s={s} />}
@@ -122,6 +125,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
       <Panel title="Apps on this server" side={<span className="mu sm">Each one runs as its own system user</span>}>
         {data.apps.some((a) => !a.deleted) ? <AppTable apps={data.apps.filter((a) => !a.deleted)} /> : <div className="empty">No apps here yet.</div>}
       </Panel>
+      <UsageHistory id={id} />
       {s.online && <Services id={id} watching={watching} />}
       <Panel title="Danger zone">
         <div className="pad row between">

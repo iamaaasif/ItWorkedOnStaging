@@ -31,6 +31,7 @@ func limitedWorld(t *testing.T) *client {
 		{`INSERT INTO snapshots(id,store_id,snapshot,kind,app_id,server_id,folder,name,detail,why,at,bytes,added) VALUES(1,1,'x','app',1,'srv_mine','f','mineapp','{}','',1,0,0),(2,1,'x','app',2,'srv_zz','f','zzapp','{}','',1,0,0),
 			(3,1,'x','docker',2,'srv_zz','f','zzdock','{}','',1,0,0),(4,1,'x','db',2,'srv_zz','f','zzown','{"own":{"engine":"mongo"}}','',1,0,0),(5,1,'x','mail',0,'srv_zz','f','zzmail','{}','',1,0,0),(6,1,'x','panel',0,'','f','zzpanel','{}','',1,0,0)`, nil},
 		{`INSERT INTO jobs(id,kind,title,app_id,server_id,status,by,started_at) VALUES(1,'deploy','Deploy mineapp',1,'srv_mine','ok','O',1),(2,'deploy','Deploy zzapp',2,'srv_zz','ok','O',1),(3,'x','zz of the panel',0,'','ok','O',1)`, nil},
+		{`INSERT INTO checks(id,url,host,every,created_at,next_at,fails,down_since,error) VALUES(1,'https://mine.example.com/','mine.example.com',300,1,9999999999,2,1,'x'),(2,'https://zz.example.com/','zz.example.com',300,1,9999999999,2,1,'zz'),(3,'https://other-zz.example.com/','other-zz.example.com',300,1,9999999999,0,0,'')`, nil},
 		{`INSERT INTO mail_servers(server_id,host,status,error) VALUES('srv_mine','mail.mine.com','active',''),('srv_zz','mail.zz.com','failed','zz')`, nil},
 		{`INSERT INTO mail_domains(domain,server_id,created_at) VALUES('mine.com','srv_mine',1),('zz.com','srv_zz',1)`, nil},
 		{`INSERT INTO mailboxes(address,server_id,hash,quota_mb,created_at) VALUES('a@zz.com','srv_zz','x',1,1)`, nil},
@@ -155,7 +156,7 @@ func TestLimits(t *testing.T) {
 				t.Errorf("%s as %s: %s", path, name, b)
 			}
 		}
-		for path, want := range map[string]string{"/api/domains": "mine.example.com", "/api/backups": "mineapp", "/api/databases": "minedb", "/api/jobs": "Deploy mineapp", "/api/docker": "minedock", "/api/apps": "mineapp", "/api/overview": "mine.example.com"} {
+		for path, want := range map[string]string{"/api/domains": "mine.example.com", "/api/checks": "mine.example.com", "/api/backups": "mineapp", "/api/databases": "minedb", "/api/jobs": "Deploy mineapp", "/api/docker": "minedock", "/api/apps": "mineapp", "/api/overview": "mine.example.com"} {
 			if b := who[name].want(200, "GET", path, nil); !strings.Contains(b, want) {
 				t.Errorf("%s as %s: %s", path, name, b)
 			}
@@ -169,6 +170,12 @@ func TestLimits(t *testing.T) {
 	who["server"].want(404, "GET", "/api/do/apps/doid-mine", nil)
 	if b := who["product"].want(200, "GET", "/api/do", nil); !strings.Contains(b, "doid-mine") {
 		t.Error(b)
+	}
+
+	for _, u := range who {
+		u.want(403, "POST", "/api/checks", map[string]any{"urls": []string{"https://zz.example.com/other"}, "every": 300})
+		u.want(200, "GET", "/api/checks/1", nil)
+		u.want(404, "PUT", "/api/checks/2", map[string]any{"every": 300})
 	}
 
 	// Live events.

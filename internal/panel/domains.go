@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -326,8 +327,11 @@ func (p *Panel) applyDomain(ctx context.Context, d *Domain, out func(wire.Progre
 // 100.64.0.0/10 is what VPNs such as Tailscale and some providers hand out.
 func public(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsGlobalUnicast() && !a.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(a)
+	return a.IsGlobalUnicast() && !a.IsPrivate() && !slices.ContainsFunc(notPublic, func(n netip.Prefix) bool { return n.Contains(a) })
 }
+
+// The IPv6 ones carry an IPv4 address inside, which can be a private one.
+var notPublic = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("::/96")}
 
 // serverIP is the public address of a server.
 func (p *Panel) serverIP(ctx context.Context, id string) (string, error) {

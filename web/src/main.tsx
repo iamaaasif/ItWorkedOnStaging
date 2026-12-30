@@ -7,6 +7,7 @@ import { AppPage, Apps, NewApp } from './pages/Apps'
 import { BackupsPage } from './pages/Backups'
 import { DockerPage } from './pages/Docker'
 import { DomainsPage } from './pages/Domains'
+import { UptimePage, UptimeSite } from './pages/Uptime'
 import { Join, Login, Reset, Setup } from './pages/Gate'
 import { MailPage } from './pages/Mail'
 import { ActivityPage, Settings } from './pages/Misc'
@@ -17,7 +18,7 @@ import { NewServer, ServerPage, Servers } from './pages/Servers'
 import './style.css'
 import { Icon, Link, Loading, ShellProvider, useShell } from './ui'
 
-const NAV = [['/', 'Overview', 'overview'], ['/products', 'Products', 'products'], ['/servers', 'Servers', 'servers'], ['/apps', 'Apps', 'apps'], ['/domains', 'Domains', 'globe'], ['/backups', 'Backups', 'archive'], ['/mail', 'Mail', 'mail'], ['/platform', 'DigitalOcean', 'cloud'], ['/activity', 'Activity', 'activity'], ['/settings', 'Settings', 'settings']]
+const NAV = [['/', 'Overview', 'overview'], ['/products', 'Products', 'products'], ['/servers', 'Servers', 'servers'], ['/apps', 'Apps', 'apps'], ['/domains', 'Domains', 'globe'], ['/uptime', 'Uptime', 'pulse'], ['/backups', 'Backups', 'archive'], ['/mail', 'Mail', 'mail'], ['/platform', 'DigitalOcean', 'cloud'], ['/activity', 'Activity', 'activity'], ['/settings', 'Settings', 'settings']]
 
 interface State { setup: boolean; user: User | null; version?: string }
 
@@ -57,6 +58,7 @@ function page(path: string, user: User) {
     case 'servers': return !b ? <Servers /> : b === 'new' ? <NewServer /> : c === 'docker' && d ? <DockerPage key={b + d} sid={b} project={d} tab={e ?? ''} /> : <ServerPage key={b} id={b} tab={c ?? ''} />
     case 'apps': return !b ? <Apps /> : b === 'new' ? <NewApp /> : <AppPage key={b} id={+b} tab={c ?? ''} />
     case 'domains': return <DomainsPage />
+    case 'uptime': return b ? <UptimeSite key={b} id={+b} /> : <UptimePage />
     case 'backups': return <BackupsPage />
     case 'mail': return <MailPage />
     case 'platform': return b === 'cluster' && c ? <Cluster key={c} id={c} /> : b ? <PlatformApp key={b} id={b} /> : <Platform />

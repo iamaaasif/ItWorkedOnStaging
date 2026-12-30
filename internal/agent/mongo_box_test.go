@@ -149,8 +149,9 @@ id mongodb >/dev/null 2>&1 || useradd -r -M mongodb
 systemctl stop mongod mongo-locked 2>/dev/null; rm -rf /var/lib/mongodb /var/lib/mongo-locked; mkdir -p /var/lib/mongodb /var/lib/mongo-locked; chown mongodb /var/lib/mongodb /var/lib/mongo-locked
 systemd-run -q --collect --unit=mongod -p User=mongodb /usr/local/bin/mongod --dbpath /var/lib/mongodb --bind_ip 127.0.0.1
 systemd-run -q --collect --unit=mongo-locked -p User=mongodb /usr/local/bin/mongod --dbpath /var/lib/mongo-locked --port 27018 --auth --nounixsocket
-runuser -u postgres -- psql -qXc "DROP DATABASE IF EXISTS crm" -c "DROP ROLE IF EXISTS app" -c "CREATE ROLE app LOGIN PASSWORD 'app-pw'" -c "CREATE DATABASE crm OWNER app"
+runuser -u postgres -- psql -qXc 'DROP DATABASE IF EXISTS "my shop"' -c 'DROP DATABASE IF EXISTS "copy of it"' -c "DROP DATABASE IF EXISTS crm" -c "DROP ROLE IF EXISTS app" -c "CREATE ROLE app LOGIN PASSWORD 'app-pw'" -c "CREATE DATABASE crm OWNER app"
 runuser -u postgres -- psql -qX crm -c "CREATE TABLE people(id int primary key, name text)" -c "INSERT INTO people VALUES (1,'Ann'),(2,'Bob')" -c "ALTER TABLE people OWNER TO app"
+mariadb -e 'SET sql_mode="ANSI_QUOTES"; DROP DATABASE IF EXISTS "my shop"; DROP DATABASE IF EXISTS "copy of it"'
 mariadb -e "DROP DATABASE IF EXISTS blog; CREATE DATABASE blog; CREATE TABLE blog.posts(id int primary key, body text); CREATE TABLE blog.odd(x int); INSERT INTO blog.posts VALUES (1,'a'),(2,'b')"`)
 	t.Cleanup(func() {
 		b.sh("systemctl stop mongod mongo-locked; pg_dropcluster --stop $(ls /etc/postgresql | head -1) second")

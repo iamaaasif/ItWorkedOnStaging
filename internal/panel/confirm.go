@@ -63,6 +63,7 @@ func init() {
 		"db.restore":       {previewOwnRestore, runOwnRestore},
 		"db.sql":           {previewOwnSQL, runOwnSQL},
 		"db.mongo":         {previewOwnMongo, runOwnMongo},
+		"check.remove":     {previewCheckRemove, runCheckRemove},
 		"domain.remove":    {previewDomainRemove, runDomainRemove},
 		"domain.takeover":  {previewTakeover, runTakeover},
 		"droplet.destroy":  {previewDropletDestroy, runDropletDestroy},
