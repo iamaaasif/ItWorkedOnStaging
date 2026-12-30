@@ -259,7 +259,7 @@ func TestWordPress(t *testing.T) {
 	b.must(wire.OpAppProvision, copySpec, nil)
 	b.must(wire.OpDBCreate, wire.AppDB{App: "blog-copy", Database: d2}, nil)
 	b.must(wire.OpBackupRestore, wire.Restore{Repo: boxRepo, Snapshot: res.New.ID, From: "blog", FromDBs: []string{"blog"}, Spec: copySpec, Env: dbEnv(d2), Files: true, Data: true, DBs: []wire.Database{d2}, URL: "http://copy.test"}, nil)
-	b.must(wire.OpSiteApply, wire.Site{Host: "copy.test", Kind: "app", App: &copySpec, NoIndex: true, AuthUser: "me", AuthHash: hash("pw")}, nil)
+	b.must(wire.OpSiteApply, wire.Site{Host: "copy.test", Kind: "app", App: &copySpec, NoIndex: true, AuthUser: "me", AuthHash: mailHash("pw")}, nil)
 	b.page("copy.test", "/", 401, "")
 	if body := b.sh("curl -fsS -u me:pw -H 'Host: copy.test' http://127.0.0.1/"); !strings.Contains(body, "http://copy.test") || strings.Contains(body, "http://blog.test") {
 		t.Fatal("the copy still points to the original")
@@ -312,7 +312,7 @@ func TestWordPress(t *testing.T) {
 	b.page("blog.test", "/", 200, "Hello world")
 }
 
-func hash(pw string) string { h, _ := bcrypt.GenerateFromPassword([]byte(pw), 10); return string(h) }
+func mailHash(pw string) string { h, _ := bcrypt.GenerateFromPassword([]byte(pw), 10); return string(h) }
 
 func TestPHPAndStatic(t *testing.T) {
 	b := newBox(t)
@@ -655,7 +655,7 @@ func TestMail(t *testing.T) {
 	cert, key := selfSigned("mail.a.test")
 	b.sh("grep -q a.test /etc/hosts || echo '127.0.0.1 a.test b.test mail.a.test' >> /etc/hosts")
 	m := wire.MailSetup{Server: &wire.MailServer{Host: "mail.a.test", Cert: cert, Key: key, Domains: []string{"a.test", "b.test"},
-		Boxes:   []wire.Mailbox{{Address: "ann@a.test", Hash: hash("ann-pw"), QuotaMB: 100}, {Address: "bob@b.test", Hash: hash("bob-pw")}, {Address: "off@a.test"}},
+		Boxes:   []wire.Mailbox{{Address: "ann@a.test", Hash: mailHash("ann-pw"), QuotaMB: 100}, {Address: "bob@b.test", Hash: mailHash("bob-pw")}, {Address: "off@a.test"}},
 		Aliases: []wire.MailAlias{{From: "info@a.test", To: []string{"ann@a.test", "bob@b.test"}}, {From: "@b.test", To: []string{"bob@b.test"}}}}}
 	b.sh("systemctl stop postfix dovecot; rm -rf /var/vmail; mkdir -p /etc/postfix && echo 'myhostname = theirs' > /etc/postfix/main.cf")
 	b.refused(wire.OpMailApply, m, "left alone")

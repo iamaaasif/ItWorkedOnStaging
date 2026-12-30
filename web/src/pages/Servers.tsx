@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ago, api, bytes, get, pct, post, span, useData, useLive, type App, type Metrics, type Server, type Service } from '../api'
-import { Copy, Err, Field, Icon, Link, Loading, Panel, Tags, Tone, useAction, useFilter, useShell } from '../ui'
+import { Copy, Err, Field, Icon, Link, Loading, Panel, Tags, Tone, useAction, useAdmin, useFilter, useShell } from '../ui'
 import { AppTable } from './Apps'
 import { ServerTable, serverTone } from './Overview'
+import { ServerDatabases } from './Browse'
 import { DockerTab } from './Docker'
 import { CyberTab } from './CyberPanel'
 import { GuardTab, SetupTab, SnapshotTab, SurveyTab } from './ServerTabs'
@@ -64,6 +65,7 @@ function Spark({ list, max }: { list: number[]; max: number }) {
 }
 
 export function ServerPage({ id, tab }: { id: string; tab: string }) {
+  const admin = useAdmin()
   const { attempt, destroy } = useShell()
   const { data, error, reload, setData } = useData<{ server: Server; apps: App[]; history: Metrics[] }>(`/servers/${id}`, ['server', 'job'])
   const [command, setCommand] = useState('')
@@ -79,7 +81,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
   if (!data) return <Loading error={error} retry={reload} />
   const s = data.server, m = s.online ? s.metrics : null, h = data.history
   const watching = s.hello.mode === 'watch'
-  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here'], ['docker', 'Docker'], ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
+  const tabs = [['', 'Overview'], ...(s.online ? [['setup', 'Setup'], ['protection', 'Protection'], ['existing', 'Already here'], ['docker', 'Docker'], ...(admin ? [['databases', 'Databases']] : []), ...(s.hello.cyberPanel ? [['cyberpanel', 'CyberPanel']] : [])] : []), ...(s.droplet ? [['snapshots', 'Snapshots and backups']] : [])]
   const stat = (label: string, value: string, list: number[], max: number) => (
     <div className="pn stat">{label}<b style={{ fontSize: 20 }}>{value}</b><Spark list={list} max={max} /></div>
   )
@@ -101,6 +103,7 @@ export function ServerPage({ id, tab }: { id: string; tab: string }) {
       {s.online && tab === 'setup' && <SetupTab s={s} watching={watching} />}
       {s.online && tab === 'protection' && <GuardTab s={s} watching={watching} />}
       {s.online && tab === 'existing' && <SurveyTab s={s} />}
+      {s.online && admin && tab === 'databases' && <ServerDatabases base={`/servers/${s.id}`} server={s.name} watching={watching} />}
       {s.online && tab === 'docker' && <DockerTab s={s} watching={watching} />}
       {s.online && tab === 'cyberpanel' && <CyberTab s={s} watching={watching} />}
       {s.droplet && tab === 'snapshots' && <SnapshotTab s={s} />}

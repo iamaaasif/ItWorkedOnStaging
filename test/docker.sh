@@ -18,7 +18,7 @@ for v in 1.0 1.1 1.2 2.0-broken 3.0-nomigrate; do
   docker build -q -t "127.0.0.1:5000/shop/shop-migrate:$v" --build-arg VERSION=$v --build-arg FAILS=$f test/docker/migrate >/dev/null
   images+=("127.0.0.1:5000/shop/shop-api:$v" "127.0.0.1:5000/shop/shop-migrate:$v")
 done
-for i in mariadb:11 mysql:8.4 postgres:13-alpine postgres:18; do
+for i in mariadb:11 mysql:8.4 postgres:13-alpine postgres:18 mongo:8.0 mongo:4.4 mongo:3.6; do
   docker image inspect $i >/dev/null 2>&1 || docker pull -q $i
   images+=($i)
 done

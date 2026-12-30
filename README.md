@@ -30,6 +30,7 @@ The agent looks around before it does anything. If it finds websites, a control 
 | --- | --- | --- | --- |
 | Live numbers, services, what is installed | Yes | Yes | Yes |
 | List of sites, apps, databases, mail found there | Yes | Yes | Yes |
+| Look into [databases](#looking-into-databases) that were there before | Yes | Yes | Yes |
 | New Node.js apps, databases, backups of those apps | Yes | Yes, on local ports | No |
 | New WordPress, PHP and static sites | Yes | Only where Nginx is the web server | No |
 | Docker apps that were there before: state, logs, env var names, compose file | | Yes | Yes |
@@ -226,6 +227,22 @@ If the agent is killed or the server loses power during a deploy, the release th
 
 Files that must survive a deploy, such as uploads, belong in `shared/`.
 
+## Looking into databases
+
+The Databases tab of a server shows PostgreSQL, MySQL, MariaDB and MongoDB that run directly on it, whoever installed them. Those in Docker are on the Docker tab. It is for the owner and admins, only reads, and works on a watch-only server.
+
+| | How the agent gets in |
+| --- | --- |
+| PostgreSQL | Over its socket file as the server's `postgres` user, which the default setup lets in |
+| MySQL, MariaDB | Over its socket file as `root`, or with the login in `/root/.my.cnf`, `/etc/mysql/debian.cnf` or CyberPanel's file |
+| MongoDB 3.6 or newer | Without a login if it doesn't ask for one |
+
+If a database wants another login, press **Enter login**. A user that can only read is enough. The panel tries the login first, keeps it encrypted and sends it to that server's agent with each request.
+
+- PostgreSQL, MySQL and MariaDB get a read-only session and take read-only SQL, with the same limits as [in Docker](#docker-apps).
+- MongoDB has no read-only session, so the agent can only send it commands that read. Documents can be searched by field or with a filter in MongoDB's own language, as JSON. `$where` and other operators that run JavaScript are refused, and there is no box for commands or aggregations.
+- MongoDB that accepts only TLS connections can't be opened yet.
+
 ## Docker apps
 
 The panel uses the Docker and Compose that are on the server. A server without Docker gets nothing extra; the Docker tab has a button that installs Ubuntu's own packages. Images are never built on a server. They come from a registry, where GitHub Actions or something else puts them.
@@ -245,13 +262,13 @@ If a rollback fails or the agent restarts during a release, the agent checks the
 
 **How the panel checks a release.** It resolves the active Compose profiles and checks every required replica against its image and Docker health. Use the same profiles in the panel and in the scripts. A temporary container from `compose run` cannot replace a service. A migration run with `--rm` may be absent. Jobs required by `service_completed_successfully` must finish with exit code zero. So may any other service that runs once: one without a restart policy that restarts it, a health check or published ports, which was not running before the release. A configured health address must return HTTP 2xx without a redirect. Three checks two seconds apart must pass with the same containers and no restarts. Allow time for startup plus these checks.
 
-**Looking into its databases.** The Databases tab shows the tables and rows of PostgreSQL, MySQL and MariaDB containers and runs read-only SQL, for the owner and admins. It works on a watch-only server too, because nothing there is changed: the agent uses the database's own socket in the container, with the login the container was started with. No port is opened, no user is made and nothing runs in the container.
+**Looking into its databases.** The Databases tab shows what is in PostgreSQL, MySQL, MariaDB and MongoDB containers, for the owner and admins, as described [below](#looking-into-databases). It works on a watch-only server too, because nothing there is changed: the agent uses the database's own socket in the container, with the login the container was started with. No port is opened, no user is made and nothing runs in the container.
 
 - The database session is read-only, so the database itself refuses writes. Functions that could get around that, such as `set_config` or `pg_terminate_backend`, `SELECT ... INTO` and row locks are refused before that. In PostgreSQL that includes your own functions unless they are marked `STABLE` or `IMMUTABLE`.
 - One query runs at a time on a server, stops after 10 seconds, and shows at most 200 rows and 16 MB.
 - The login is the container's main one, so it sees rows that row level security hides from the app. A view runs its functions with that login too.
 - What is opened and every statement is in the audit log.
-- SQL that changes these databases isn't possible in the panel. Databases that keep their files outside the usual folders, such as Bitnami's images, aren't found.
+- SQL that changes these databases isn't possible in the panel. PostgreSQL, MySQL and MariaDB that keep their files outside the usual folders, such as Bitnami's images, aren't found.
 
 - Containers are replaced in place, so an app can be off for a few seconds during a deploy.
 - If a release fails, what ran before comes back, including services that were stopped at the time.

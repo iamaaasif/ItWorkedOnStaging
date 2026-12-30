@@ -7,6 +7,7 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/lib/pq v1.12.3
+	go.mongodb.org/mongo-driver/v2 v2.11.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0

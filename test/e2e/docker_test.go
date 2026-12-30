@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,6 +75,48 @@ func TestDocker(t *testing.T) {
 	}
 	e.refused("POST", shop+"/db/query"+db, map[string]string{"sql": "WITH x AS (CREATE TABLE y(z int)) SELECT 1"}, "syntax")
 	e.refused("POST", shop+"/db/query"+db, map[string]string{"sql": "DROP TABLE orders"}, "only read")
+	// One that wants a login gets it from the panel, once it has worked.
+	sh(`docker rm -fv locked >/dev/null 2>&1; docker run -d --name locked mongo:3.6 --auth; for i in $(seq 30); do docker exec locked mongo admin --quiet --eval 'db.createUser({user:"ann",pwd:"ann-pw",roles:["root"]})' && break; sleep 1; done
+docker exec locked mongo -u ann -p ann-pw --quiet --eval 'db.getSiblingDB("shop").orders.insertOne({code:"A1"})'`)
+	defer sh("docker rm -fv locked")
+	alone := base + "/-/db"
+	find := func() map[string]any {
+		t.Helper()
+		for _, s := range e.list(alone) {
+			if s["container"] == "locked" {
+				return s
+			}
+		}
+		t.Fatal("the container isn't there")
+		return nil
+	}
+	if s := find(); s["locked"] != true || s["login"] != "" {
+		t.Fatalf("%v", s)
+	}
+	login := map[string]string{"container": "locked", "user": "ann", "password": "wrong"}
+	e.refused("PUT", alone+"/login", login, "wasn't saved")
+	login["password"] = "ann-pw"
+	e.ok("PUT", alone+"/login", login)
+	if s := find(); s["locked"] != false || s["login"] != "ann" || s["databases"].([]any)[0].(map[string]any)["name"] != "shop" {
+		t.Fatalf("%v", s)
+	}
+	db = "?container=locked&name=shop"
+	if l := e.list(alone + "/tables" + db); len(l) != 1 || l[0]["name"] != "orders" {
+		t.Fatalf("%v", l)
+	}
+	if r := e.ok("GET", alone+"/rows"+db+"&table=orders&filter="+url.QueryEscape(`{"code": "A1"}`), nil); len(r["rows"].([]any)) != 1 {
+		t.Fatalf("%v", r)
+	}
+	if _, b := e.req("GET", "/api/audit", nil); strings.Contains(string(b), "ann-pw") || !strings.Contains(string(b), "saved the login of ann") {
+		t.Fatal(string(b))
+	}
+	e.ok("DELETE", alone+"/login?container=locked", nil)
+	if s := find(); s["locked"] != true {
+		t.Fatalf("%v", s)
+	}
+	if l := e.list("/api/servers/" + sid + "/db"); len(l) != 0 { // what runs in Docker isn't listed twice
+		t.Fatalf("%v", l)
+	}
 	// A copy of the env vars is allowed, for the same code that shows them.
 	place := func(more map[string]any) map[string]any {
 		m := map[string]any{"server": sid, "project": "shop", "pass": "correct horse battery"}
