@@ -305,6 +305,7 @@ func (p *Panel) agentEvent(id string, l *link, op string, body json.RawMessage) 
 		l.minute, l.events = time.Now(), 0
 	}
 	if l.events++; l.events > maxEvents || len(body) > maxEvent {
+		time.Sleep(time.Second) // slows down this link only
 		return
 	}
 	switch op {
