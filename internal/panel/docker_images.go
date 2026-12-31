@@ -68,7 +68,6 @@ func previewDockerClean(p *Panel, ctx context.Context, target string) (*Preview,
 	pv.Notes = []string{fmt.Sprintf("%d images of up to %s. Images share parts, so less may come free.", n, size(bytes)),
 		"Containers, volumes and data stay. So do images that a container uses, even a stopped one, and the versions that apps can go back to."}
 	if local > 0 {
-		pv.TwoFA = true
 		pv.Notes = append(pv.Notes, fmt.Sprintf("%d of them didn't come from a registry, so they can't be downloaded again.", local))
 	} else if n > 0 {
 		pv.Notes = append(pv.Notes, "They came from a registry. Docker downloads one again when it's needed, as long as the registry still has it.")

@@ -477,7 +477,7 @@ func previewTakeover(p *Panel, ctx context.Context, target string) (*Preview, er
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Point " + d.Host + " here", Type: d.Host, Verb: "Replace the record", TwoFA: true, Goes: []string{}}
+	pv := &Preview{Title: "Point " + d.Host + " here", Type: d.Host, Verb: "Replace the record", Goes: []string{}}
 	for _, r := range clash {
 		pv.Goes = append(pv.Goes, fmt.Sprintf("The %s record %s to %s", r.Type, r.Name, r.Content))
 	}
@@ -505,7 +505,7 @@ func previewDomainRemove(p *Panel, ctx context.Context, target string) (*Preview
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Remove " + d.Host, Type: d.Host, Verb: "Remove domain", TwoFA: d.Status == "active",
+	pv := &Preview{Title: "Remove " + d.Host, Type: d.Host, Verb: "Remove domain",
 		Goes: []string{"The site on " + d.Host + ", so visitors get an error"}, Notes: []string{"The app and its files stay as they are."}}
 	if d.Until > 0 {
 		pv.Goes = append(pv.Goes, "Its certificate")

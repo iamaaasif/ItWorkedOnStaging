@@ -74,7 +74,7 @@ func TestEnvBackupFile(t *testing.T) {
 	target := c.openFile("production", pass, f)
 	tok, pv := c.preview("env.restore", target)
 	all := strings.Join(append(pv.Goes, pv.Notes...), "\n")
-	if tok == "" || !pv.TwoFA || strings.Contains(all, "s3cret") || strings.Contains(all, "This file is from") {
+	if tok == "" || strings.Contains(all, "s3cret") || strings.Contains(all, "This file is from") {
 		t.Fatalf("%+v", pv)
 	}
 	for _, s := range []string{"values of K,", "there then: N", "come back: P."} {

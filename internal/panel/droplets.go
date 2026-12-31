@@ -248,7 +248,7 @@ func previewSnapshotRestore(p *Panel, ctx context.Context, target string) (*Prev
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Restore " + sv.Name + " from a snapshot", Type: sv.Name, Verb: "Restore the whole server", TwoFA: true,
+	pv := &Preview{Title: "Restore " + sv.Name + " from a snapshot", Type: sv.Name, Verb: "Restore the whole server",
 		Goes:  []string{fmt.Sprintf("The whole disk of %s as it is now: %d apps, their files and local databases, and any mail", sv.Name, sv.Apps), "Everything that changed since " + sn.Name + " was made"},
 		Notes: []string{"The server is down while DigitalOcean restores it.", "Take a new snapshot first if there is anything on it you may want back."}}
 	if sv.Protected {
@@ -278,7 +278,7 @@ func previewDropletDestroy(p *Panel, ctx context.Context, target string) (*Previ
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Destroy the droplet " + sv.Droplet.Name, Type: sv.Droplet.Name, Verb: "Destroy droplet", TwoFA: true}
+	pv := &Preview{Title: "Destroy the droplet " + sv.Droplet.Name, Type: sv.Droplet.Name, Verb: "Destroy droplet"}
 	apps, err := p.apps(ctx, "a.server_id=? AND a.deleted_at=0", sv.ID)
 	if err != nil {
 		return nil, err

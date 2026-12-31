@@ -711,7 +711,7 @@ func previewMailTakeover(p *Panel, ctx context.Context, target string) (*Preview
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Move mail for " + d.Domain + " here", Type: d.Domain, Verb: "Move mail", TwoFA: true, Goes: []string{}}
+	pv := &Preview{Title: "Move mail for " + d.Domain + " here", Type: d.Domain, Verb: "Move mail", Goes: []string{}}
 	l, _ := p.resolver().LookupMX(ctx, d.Domain+".")
 	for _, x := range l {
 		pv.Goes = append(pv.Goes, "The MX record to "+cleanHost(x.Host))
@@ -749,7 +749,7 @@ func previewBoxDelete(p *Panel, ctx context.Context, target string) (*Preview, e
 	if !slices.ContainsFunc(m.Boxes, func(b Mailbox) bool { return b.Address == target }) {
 		return nil, errNotFound
 	}
-	pv := &Preview{Title: "Delete the mailbox " + target, Type: target, Verb: "Delete mailbox", TwoFA: true, Goes: []string{"The mailbox " + target + " with all its mail"}}
+	pv := &Preview{Title: "Delete the mailbox " + target, Type: target, Verb: "Delete mailbox", Goes: []string{"The mailbox " + target + " with all its mail"}}
 	var st wire.MailStatus
 	if err := p.quick(ctx, m.ServerID, wire.OpMailStatus, nil, &st); err != nil {
 		return nil, err
@@ -801,7 +801,7 @@ func previewMailDomainDelete(p *Panel, ctx context.Context, target string) (*Pre
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Stop mail for " + d.Domain, Type: d.Domain, Verb: "Delete mail domain", TwoFA: true}
+	pv := &Preview{Title: "Stop mail for " + d.Domain, Type: d.Domain, Verb: "Delete mail domain"}
 	if n := countBoxes(m, d.Domain); n > 0 {
 		pv.Block = fmt.Sprintf("%s still has %d mailboxes. Delete those first, one by one.", d.Domain, n)
 		return pv, nil

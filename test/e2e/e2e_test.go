@@ -168,10 +168,8 @@ func (e *env) confirm(kind, target string) map[string]any {
 	}
 	e.refused("POST", "/api/confirm/run", map[string]any{"token": p["token"], "typed": "nope", "code": "000000"}, "doesn't match")
 	in := map[string]any{"token": p["token"], "typed": pv["type"]}
-	if pv["twoFA"] == true {
-		e.refused("POST", "/api/confirm/run", in, "2FA code")
-		in["code"] = e.code()
-	}
+	e.refused("POST", "/api/confirm/run", in, "2FA code")
+	in["code"] = e.code()
 	out := e.ok("POST", "/api/confirm/run", in)
 	e.refused("POST", "/api/confirm/run", in, "expired")
 	return out

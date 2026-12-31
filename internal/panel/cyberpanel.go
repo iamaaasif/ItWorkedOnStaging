@@ -211,7 +211,7 @@ func previewCyberBoxDelete(p *Panel, ctx context.Context, target string) (*Previ
 	if !slices.ContainsFunc(l, func(b wire.CyberBox) bool { return b.Address == box }) {
 		return nil, errNotFound
 	}
-	return &Preview{Title: "Delete the mailbox " + box, Type: box, Verb: "Delete mailbox", TwoFA: true,
+	return &Preview{Title: "Delete the mailbox " + box, Type: box, Verb: "Delete mailbox",
 		Goes:  []string{"The mailbox " + box + " in CyberPanel on " + sv.Name + ", with all its mail"},
 		Notes: []string{"CyberPanel deletes it for good. The panel has no trash or backup for it.", "Mail sent to it from now on is refused."}}, nil
 }
@@ -253,7 +253,7 @@ func previewCyberSiteDelete(p *Panel, ctx context.Context, target string) (*Prev
 	if site == nil {
 		return nil, errNotFound
 	}
-	pv := &Preview{Title: "Delete " + domain, Type: domain, Verb: "Delete website", TwoFA: true,
+	pv := &Preview{Title: "Delete " + domain, Type: domain, Verb: "Delete website",
 		Goes:  []string{"The website " + domain + " in CyberPanel on " + sv.Name, "Its files in /home/" + domain, "Its databases, and its DNS zone in CyberPanel if it has one"},
 		Notes: []string{"CyberPanel deletes it for good. The panel has no trash or backup for it, so make a backup in CyberPanel or a snapshot of the droplet first."}}
 	if parent != "" {

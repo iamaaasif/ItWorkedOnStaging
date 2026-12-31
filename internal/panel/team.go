@@ -535,7 +535,7 @@ func previewTeamRemove(p *Panel, ctx context.Context, target string) (*Preview, 
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Remove " + u.Name + " from the team", Type: u.Name, Verb: "Remove", TwoFA: true}
+	pv := &Preview{Title: "Remove " + u.Name + " from the team", Type: u.Name, Verb: "Remove"}
 	if u.Role == "owner" {
 		pv.Block = "The owner can't be removed."
 		return pv, nil

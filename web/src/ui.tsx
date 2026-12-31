@@ -162,7 +162,7 @@ export function ShellProvider({ user, children }: { user: User; children: ReactN
 
 // --- the two-step confirmation every destructive action uses
 
-interface PreviewT { title: string; goes: string[] | null; notes: string[] | null; type: string; twoFA: boolean; verb: string; block: string }
+interface PreviewT { title: string; goes: string[] | null; notes: string[] | null; type: string; verb: string; block: string }
 
 function Confirm({ kind, target, done, onClose }: { kind: string; target: string; done?: () => void; onClose: () => void }) {
   const { toast, watch } = useShell()
@@ -202,11 +202,11 @@ function Confirm({ kind, target, done, onClose }: { kind: string; target: string
           ) : (
             <form className="col" onSubmit={(e) => { e.preventDefault(); run() }}>
               <label><span>Type <span className="mono">{pv.type}</span> to confirm</span><input className="inp mono" value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus autoComplete="off" spellCheck={false} /></label>
-              {pv.twoFA && <Field label="2FA code"><input className="inp mono" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" /></Field>}
+              <Field label="2FA code"><input className="inp mono" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" /></Field>
               <Err text={act.error} />
               <div className="row between">
                 <button type="button" className="btn" onClick={load}>Start again</button>
-                <button className="btn dan" disabled={act.busy || typed !== pv.type || (pv.twoFA && code.replace(/\s/g, '').length !== 6)}>{pv.verb}</button>
+                <button className="btn dan" disabled={act.busy || typed !== pv.type || code.replace(/\s/g, '').length !== 6}>{pv.verb}</button>
               </div>
             </form>
           )}

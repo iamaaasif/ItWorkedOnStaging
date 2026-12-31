@@ -492,7 +492,7 @@ func (p *Panel) handleDockerLogin(w http.ResponseWriter, r *http.Request, s *ses
 func previewDockerStop(p *Panel, ctx context.Context, target string) (*Preview, error) {
 	server, rest, _ := strings.Cut(target, ":")
 	project, one, _ := strings.Cut(rest, ":")
-	sv, a, err := p.dockerTarget(ctx, server, project, true)
+	sv, _, err := p.dockerTarget(ctx, server, project, true)
 	if err != nil {
 		return nil, err
 	}
@@ -512,7 +512,7 @@ func previewDockerStop(p *Panel, ctx context.Context, target string) (*Preview, 
 	if one == "" {
 		name = project
 	}
-	pv := &Preview{Title: "Stop " + name + " on " + sv.Name, Type: name, Verb: "Stop", Goes: []string{}, TwoFA: a != nil && a.Environment == "production",
+	pv := &Preview{Title: "Stop " + name + " on " + sv.Name, Type: name, Verb: "Stop", Goes: []string{},
 		Notes: []string{"Nothing is deleted. It stays off until someone starts it again, also after the server restarts, or until the next deploy."}}
 	for _, c := range pool {
 		if (one == "" || c.Name == one || c.Service == one) && c.State == "running" {
@@ -550,7 +550,7 @@ func previewDockerRemove(p *Panel, ctx context.Context, target string) (*Preview
 		return &Preview{Title: "Forget the settings of " + project, Type: project, Verb: "Forget settings", Goes: []string{"How the panel deploys " + project + ", and its backup schedules"},
 			Notes: []string{"The app was there before the panel, so nothing of it on " + sv.Name + " is stopped or deleted.", fmt.Sprintf("Its %d backups stay.", len(last))}}, nil
 	}
-	pv := &Preview{Title: "Delete " + project, Type: project, Verb: "Delete Docker app", TwoFA: a.Environment == "production",
+	pv := &Preview{Title: "Delete " + project, Type: project, Verb: "Delete Docker app",
 		Goes: []string{"The Docker app " + project + " on " + sv.Name + " with all its containers", "Its folder " + a.Spec.Dir + ", with .env", "Its deploy settings and backup schedules"},
 		Notes: []string{fmt.Sprintf("The folder waits in /srv/iwos/trash/.docker on the server for %d days.", wire.TrashDays),
 			"Its volumes, which hold the data, are never deleted by the panel. To free the space, remove them on the server with docker volume rm."}}
@@ -637,7 +637,7 @@ func previewDockerRestore(p *Panel, ctx context.Context, target string) (*Previe
 		return nil, err
 	}
 	d := pt.Detail.Docker
-	pv := &Preview{Title: "Restore " + a.Project + " on " + a.Server, Type: a.Project, Verb: "Restore over the live app", TwoFA: true, Goes: []string{}}
+	pv := &Preview{Title: "Restore " + a.Project + " on " + a.Server, Type: a.Project, Verb: "Restore over the live app", Goes: []string{}}
 	if what != "data" {
 		pv.Goes = append(pv.Goes, "The compose file, .env and other files in "+a.Spec.Dir+" as they are now, replaced by those of "+when(pt.At))
 		if d.Version != "" {

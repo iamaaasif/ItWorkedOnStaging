@@ -19,7 +19,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Uptime:** the panel opens your sites now and then and tells you when one stops answering. See [below](#uptime).
 - **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps show their size and health, can be deployed, restarted and rolled back, with live logs and a console, and are never deleted. Clusters show which apps use them and the backups DigitalOcean keeps.
 - **Alerts** by Discord or email when a server goes offline, a site is down, a disk fills up, or a deploy, backup or certificate fails.
-- **Two-step confirmation** on every destructive action, and an audit log that can only be added to.
+- **Two-step confirmation** with a 2FA code on every destructive action, and an audit log that can only be added to.
 
 Not built: deploy on push, a web terminal on servers, webmail, building Docker images, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
 
@@ -94,7 +94,7 @@ Such a server has a CyberPanel tab. Connect it there once, with your 2FA code an
 
 | Through CyberPanel's API | |
 | --- | --- |
-| In the panel | List websites, child domains and mailboxes. Add a website or child domain. Issue SSL. Add a mailbox, change its password. Delete any of these, with the two-step confirmation |
+| In the panel | List websites, child domains and mailboxes. Add a website or child domain. Issue SSL. Add a mailbox, change its password. Delete any of these, with the two-step confirmation and a 2FA code |
 | The API has it, the panel doesn't use it yet | Databases, DNS records in CyberPanel, mail forwarding, DKIM, PHP version, WordPress installs, backups, packages and users, suspending a site |
 | Not possible | Working while `admin` has two-factor sign-in in CyberPanel 3, since the API wants a new code with every request. Using any other account than `admin`. A token that may do only some things: it is all or nothing. Getting a deleted site or mailbox back. Passwords with `;`, `\|`, `$`, a backtick, `&&` or `...` |
 
@@ -341,14 +341,14 @@ If a rollback fails or the agent restarts during a release, the agent checks the
 - Env vars are the lines of the app's own `.env`, and only there. If the app doesn't come up with a change, the file is put back. The same goes for the compose file.
 - A backup holds the app's folder, a dump of each PostgreSQL, MySQL and MariaDB database, and the other volumes. MongoDB is dumped with its users too. Databases in other engines are copied as they lie on the disk. Folders outside the app's own aren't in it; the Backups tab names them.
 - Volumes are never deleted, and old images stay until somebody removes them.
-- "Look for old images" on the Docker tab lists every image, its size and why it stays. "Remove old images" shows what goes and asks for the server's name first. These always stay: images of a container, also a stopped one; the last 5 versions of each app that the panel can go back to; the 2 versions before the one in use, for apps that something else deploys; and newer versions that nothing runs yet. An image that didn't come from a registry can't be downloaded again, so removing one takes a 2FA code too. What building images left behind goes with them. Volumes and containers are never touched.
+- "Look for old images" on the Docker tab lists every image, its size and why it stays. "Remove old images" shows what goes and asks for the server's name and a 2FA code first. These always stay: images of a container, also a stopped one; the last 5 versions of each app that the panel can go back to; the 2 versions before the one in use, for apps that something else deploys; and newer versions that nothing runs yet. An image that didn't come from a registry can't be downloaded again, so removing one takes a 2FA code too. What building images left behind goes with them. Volumes and containers are never touched.
 - A registry login is kept by Docker in root's home, as `docker login` does.
 - Docker opens published ports past the firewall. Write `127.0.0.1:4000:4000` for one that only the server itself should reach.
 
 ## Safety rules in the code
 
 - The agent dials out to the panel over mutual TLS. It accepts a fixed list of typed operations and has no "run this command".
-- Removing something takes a preview of what goes, then the typed name, and a 2FA code for the serious ones. If the thing changes in between, the preview has to be made again.
+- Removing something takes a preview of what goes, then the typed name and a 2FA code, for every one of them. If the thing changes in between, the preview has to be made again.
 - The DigitalOcean client refuses to send any delete except for one droplet, and any change to a cluster except adding a trusted source. So it can't delete an app or a database cluster.
 - Restoring over a live app, removing a database and destroying a droplet make a backup first, and stop if that fails.
 - Cloudflare records the panel didn't make are left alone unless you confirm. Its own carry a comment.
