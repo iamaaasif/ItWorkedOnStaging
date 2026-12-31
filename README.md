@@ -288,6 +288,7 @@ Both work for databases in Docker and for those directly on a server, once the s
 
 The Files tab of a server and of a Docker app looks through folders, shows text files and downloads files and whole folders as a zip. It is for the owner and admins, takes a 2FA code before it shows what is in a file, and works on a watch-only server, as it never writes.
 
+- On a server, Ubuntu's own folders, such as `/etc`, `/usr` and the rest of `/var` next to `/var/www`, aren't in the list. Typing the path of one still opens it.
 - Inside a container you see what the container sees, also when its image has no shell. The container has to run.
 - These stay closed: the panel's and the agent's own data, the files with the server's password hashes, private keys, and what isn't really a file, such as `/proc`. Other files can hold secrets too, such as `.env`, so be careful whom you make an admin.
 - A folder download is made while it is sent and needs no space on the server. One runs at a time per server, up to 10 GB and 300,000 files. What had to be left out is listed in the zip.

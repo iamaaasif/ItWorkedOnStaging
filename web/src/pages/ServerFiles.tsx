@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { ApiError, ago, bytes, get, post } from '../api'
 import { Code2FA, Err, Icon, Loading, Modal, useAction, useShell } from '../ui'
+import { withoutSystem } from '../systemFiles'
 
 const Editor = lazy(() => import('./Editor'))
 
@@ -12,7 +13,7 @@ const LAST = 512 * 1024
 const under = (dir: string, name: string) => (dir === '/' ? '/' : dir + '/') + name
 const locked = (e: unknown) => e instanceof ApiError && e.status === 403 && e.message.includes('2FA')
 
-/** Every file of a server, or of a container. It only reads. */
+/** The files of a server, or of a container. It only reads. */
 export function ServerFiles({ base, name, container, start = '/' }: { base: string; name: string; container?: string; start?: string }) {
   const { toast } = useShell()
   const [dir, setDir] = useState(start)
@@ -27,7 +28,17 @@ export function ServerFiles({ base, name, container, start = '/' }: { base: stri
   const at = url('', dir)
   useEffect(() => {
     let stale = false
-    get<List>(at).then((l) => { if (!stale) { setList(l); setError('') } }, (e) => { if (!stale) { setList(null); setError(e.message) } })
+    const load = async () => {
+      const l = await get<List>(at)
+      if (container) return l
+      const entries = withoutSystem(dir, l.entries)
+      if (dir === '/') { // sites are often in /var/www, and the rest of /var isn't shown
+        const www = await get<List>(url('', '/var')).then((v) => v.entries.find((e) => e.name === 'www' && e.dir), () => undefined)
+        if (www) entries.push({ ...www, name: 'var/www' })
+      }
+      return { ...l, entries }
+    }
+    load().then((l) => { if (!stale) { setList(l); setError('') } }, (e) => { if (!stale) { setList(null); setError(e.message) } })
     return () => { stale = true }
   }, [at, round])
   const open = (d: string) => { setDir(d); setTyped(d); setFile('') }
@@ -41,6 +52,8 @@ export function ServerFiles({ base, name, container, start = '/' }: { base: stri
     } catch (e) { if (locked(e)) setAsk(() => pack); else toast((e as Error).message, true) }
     setPacking(false)
   }
+  // A download would hold the system's files too, which aren't shown here.
+  const partial = !container && (dir === '/' || dir === '/var')
   const parts = dir === '/' ? [] : dir.slice(1).split('/')
   return (
     <>
@@ -48,7 +61,7 @@ export function ServerFiles({ base, name, container, start = '/' }: { base: stri
         <section className="pn">
           <header>
             <h2 className="mono wrap"><button className="link" onClick={() => open('/')}>{name}</button>{parts.map((p, i) => <span key={i}> / <button className="link" onClick={() => open('/' + parts.slice(0, i + 1).join('/'))}>{p}</button></span>)}</h2>
-            <button className="btn sm" disabled={packing || !list} onClick={pack}>{packing ? 'Counting…' : 'Download folder'}</button>
+            {!partial && <button className="btn sm" disabled={packing || !list} onClick={pack}>{packing ? 'Counting…' : 'Download folder'}</button>}
           </header>
           <form className="row pad" style={{ paddingBlock: 10, borderBottom: '1px solid var(--bd)', flexWrap: 'nowrap' }} onSubmit={(e) => { e.preventDefault(); const d = '/' + typed.split('/').filter(Boolean).join('/'); d === dir ? setRound(round + 1) : open(d) }}>
             <input className="inp mono grow" aria-label="Go to folder" spellCheck={false} value={typed} onChange={(e) => setTyped(e.target.value)} /><button className="btn sm">Go</button>
@@ -65,11 +78,11 @@ export function ServerFiles({ base, name, container, start = '/' }: { base: stri
                   </tr>
                 )
               })}
-              {!list.entries.length && <tr><td colSpan={4} className="mu">Empty folder</td></tr>}
+              {!list.entries.length && <tr><td colSpan={4} className="mu">{partial ? 'Nothing but system files here' : 'Empty folder'}</td></tr>}
             </tbody></table></div>
             {list.more && <p className="pad mu sm">Only 2,000 entries are shown. The download has them all.</p>}
           </>}
-          <p className="pad mu sm">Look and download only. Private keys, password hashes and the panel's own data stay closed. A download can have up to 10 GB in it.</p>
+          <p className="pad mu sm">Look and download only. Private keys, password hashes and the panel's own data stay closed. A download can have up to 10 GB in it.{partial && " Ubuntu's own folders aren't shown. To open one, type its path above."}</p>
         </section>
         {file ? <View key={file + round} url={url} path={file} onLocked={() => setAsk(() => () => setRound((r) => r + 1))} onSave={() => save(url('/download', file))} /> : <section className="pn empty">Pick a file to view it.</section>}
       </div>
