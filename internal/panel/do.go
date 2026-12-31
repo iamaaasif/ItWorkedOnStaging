@@ -125,6 +125,25 @@ type DODeployment struct {
 	Phase   string    `json:"phase"`
 	Created time.Time `json:"created_at"`
 	Updated time.Time `json:"updated_at"`
+	Details struct {
+		Type string `json:"type"`
+		Push struct {
+			GitHub    doSource `json:"github"`
+			GitLab    doSource `json:"gitlab"`
+			Bitbucket doSource `json:"bitbucket"`
+			Username  string   `json:"username"`
+			Author    string   `json:"commit_author"`
+			SHA       string   `json:"commit_sha"`
+			Message   string   `json:"commit_message"`
+		} `json:"git_push"`
+		User struct {
+			Name string `json:"name"`
+		} `json:"digitalocean_user_action"`
+	} `json:"cause_details"`
+}
+
+type doSource struct {
+	Branch string `json:"branch"`
 }
 
 type doComponent struct {
@@ -165,7 +184,9 @@ type DOApp struct {
 	} `json:"region"`
 	Active     *DODeployment `json:"active_deployment"`
 	InProgress *DODeployment `json:"in_progress_deployment"`
+	Pending    *DODeployment `json:"pending_deployment"`
 	Pinned     *DODeployment `json:"pinned_deployment"`
+	LastDeploy string        `json:"last_deployment_created_at"`
 	Updated    time.Time     `json:"updated_at"`
 	Health     []doHealth    `json:"health"`
 }
@@ -199,6 +220,7 @@ type doSync struct {
 
 	health   map[string][]doHealth
 	healthAt time.Time
+	marks    map[string]string // what watchDeploys saw last
 }
 
 func (p *Panel) doClient(ctx context.Context) (doClient, error) {
@@ -265,6 +287,11 @@ func (p *Panel) refreshDO(ctx context.Context) error {
 			next.Databases = append([]DODatabase{}, old.Databases...)
 		}
 		p.appHealth(ctx, c, next.Apps)
+		if e2 == nil {
+			if err := p.watchDeploys(ctx, c, next.Apps); err != nil {
+				p.Log.Warn("couldn't look at the deploys on App Platform", "err", err)
+			}
+		}
 		if err := errors.Join(e1, e2, e3); err != nil {
 			next.Error, _, _ = strings.Cut(err.Error(), "\n")
 		}

@@ -52,6 +52,7 @@ type Agent struct {
 	nginxMu sync.Mutex
 	swapMu  sync.Mutex
 	down    atomic.Pointer[[]string]
+	updates updateBook
 }
 
 func New(version string) *Agent {
@@ -195,6 +196,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}()
 	go a.watchDown(ctx)
+	go a.watchUpdates(ctx)
 	wait := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
@@ -246,6 +248,7 @@ func (a *Agent) link(ctx context.Context, panel string) error {
 		var s sampler
 		s.sample()
 		first := time.After(time.Second)
+		go a.sendUpdates(ctx, peer)
 		t := time.NewTicker(metricsEvery)
 		defer t.Stop()
 		for {

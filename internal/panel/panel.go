@@ -117,6 +117,7 @@ func Open(cfg Config, log *slog.Logger) (*Panel, error) {
 	p.background(p.renewCerts, 10*time.Minute)
 	p.background(p.runPlans, time.Minute)
 	p.background(p.tellAlerts, time.Minute)
+	p.background(p.sendNews, 15*time.Second)
 	p.background(p.writeUsage, 5*time.Minute)
 	p.background(p.runChecks, 5*time.Second)
 	return p, nil
@@ -167,6 +168,7 @@ func (p *Panel) clean(ctx context.Context) error {
 		{"DELETE FROM sessions WHERE created_at<?", t - int64(sessionLife.Seconds())},
 		{"DELETE FROM confirms WHERE expires_at<?", t},
 		{"DELETE FROM invites WHERE expires_at<?", t},
+		{"DELETE FROM news WHERE at<?", t - 7*day},
 		{"DELETE FROM jobs WHERE status<>'running' AND finished_at<?", t - 90*day},
 	} {
 		if _, err := p.db.ExecContext(ctx, q.sql, q.arg); err != nil {
