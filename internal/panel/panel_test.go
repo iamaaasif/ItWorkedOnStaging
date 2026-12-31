@@ -10,6 +10,8 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -121,6 +123,30 @@ func TestSignIn(t *testing.T) {
 	c.want(429, "POST", "/api/login", in)
 	c.from = "192.0.2.9:1" // another address doesn't help guessing the same account
 	c.want(429, "POST", "/api/login", in)
+}
+
+// Codes tried at the same moment must not all get in before the first counts.
+func TestGuessingAtOnce(t *testing.T) {
+	c := newPanel(t, nil).setup()
+	var looked atomic.Int32
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Go(func() {
+			if c.p.tries.take("2fa:1") <= 0 {
+				looked.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if n := looked.Load(); n > 5 {
+		t.Fatalf("%d tries were looked at", n)
+	}
+	c.want(429, "POST", "/api/elevate", map[string]string{"code": "000000"})
+	c.p.tries.ok("2fa:1")
+	for range 20 { // good codes never add up
+		c.reuseCodes()
+		c.want(200, "POST", "/api/elevate", map[string]string{"code": c.code()})
+	}
 }
 
 func TestSessionsExpire(t *testing.T) {

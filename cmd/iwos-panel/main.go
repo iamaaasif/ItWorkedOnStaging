@@ -160,13 +160,22 @@ func run() error {
 
 	ui := &http.Server{Addr: env("IWOS_LISTEN", listen), Handler: p.Handler(web.UI()),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute}
-	agents := &http.Server{Addr: agentListen, Handler: p.AgentHandler(), TLSConfig: p.AgentTLS(), ReadHeaderTimeout: 10 * time.Second,
+	agents := &http.Server{Addr: agentListen, Handler: p.AgentHandler(), TLSConfig: p.AgentTLS(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, IdleTimeout: 30 * time.Second,
 		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug)}
 
+	// Both ports can be open to the internet, and connections take memory.
+	uiPort, err := listenCapped(ui.Addr, 100, 1000, trust)
+	if err != nil {
+		return errors.Join(err, p.Close())
+	}
+	agentPort, err := listenCapped(agents.Addr, 100, 2000, nil)
+	if err != nil {
+		return errors.Join(err, p.Close())
+	}
 	errs := make(chan error, 2)
 	go func() {
 		if httpsHost == "" {
-			errs <- ui.ListenAndServe()
+			errs <- ui.Serve(uiPort)
 			return
 		}
 		// Let's Encrypt checks the name on this same port, before a request
@@ -176,9 +185,9 @@ func run() error {
 		ui.TLSConfig = certs.TLSConfig()
 		ui.TLSConfig.MinVersion = tls.VersionTLS12
 		ui.ErrorLog = slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug)
-		errs <- ui.ListenAndServeTLS("", "")
+		errs <- ui.ServeTLS(uiPort, "", "")
 	}()
-	go func() { errs <- agents.ListenAndServeTLS("", "") }()
+	go func() { errs <- agents.ServeTLS(agentPort, "", "") }()
 	slog.Info("panel is up", "ui", ui.Addr, "agents", agentListen, "version", version)
 	if t := p.SetupToken(); t != "" {
 		slog.Info("first run: open the panel and enter this setup code", "code", t)

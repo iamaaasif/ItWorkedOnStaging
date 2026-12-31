@@ -531,6 +531,24 @@ func reboot(ctx context.Context) error {
 
 func (a *Agent) pending() string { return a.file("update-pending") }
 
+var release = regexp.MustCompile(`^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})`)
+
+// older compares releases. A build without a number isn't older than anything.
+func older(a, b string) bool {
+	x, y := release.FindStringSubmatch(a), release.FindStringSubmatch(b)
+	if x == nil || y == nil {
+		return false
+	}
+	for i := 1; i < 4; i++ {
+		m, _ := strconv.Atoi(x[i])
+		n, _ := strconv.Atoi(y[i])
+		if m != n {
+			return m < n
+		}
+	}
+	return false
+}
+
 // update replaces the running agent. If the new one can't reach the panel
 // within three minutes, a timer that doesn't depend on it puts the old one back.
 func (a *Agent) update(ctx context.Context, u wire.AgentUpdate) error {
@@ -540,6 +558,9 @@ func (a *Agent) update(ctx context.Context, u wire.AgentUpdate) error {
 	}
 	if len(u.SHA256) != 64 || !ed25519.Verify(key, wire.ReleaseText(u.Version, runtime.GOARCH, u.SHA256), u.Sig) {
 		return errors.New("the new agent isn't signed with the release key this one trusts, so it stays as it is")
+	}
+	if older(u.Version, a.Version) {
+		return fmt.Errorf("%s is older than the %s that runs here. Agents only go forward, so that nobody can bring back a flaw that was fixed", u.Version, a.Version)
 	}
 	var cfg config
 	if err := json.Unmarshal([]byte(readFile(a.file("config.json"))), &cfg); err != nil {

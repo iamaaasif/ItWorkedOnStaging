@@ -32,6 +32,8 @@ type link struct {
 	peer    *wire.Peer
 	since   time.Time
 	metrics *wire.Metrics
+	events  int // of this minute
+	minute  time.Time
 }
 
 type hub struct {
@@ -291,7 +293,21 @@ func (p *Panel) agentLink(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// An agent sends about 12 events a minute, each of a few KB. A server that
+// somebody took over could send as many as the panel can bear, and more.
+const (
+	maxEvents = 60
+	maxEvent  = 256 << 10
+)
+
 func (p *Panel) agentEvent(id string, l *link, op string, body json.RawMessage) {
+	if time.Since(l.minute) > time.Minute {
+		l.minute, l.events = time.Now(), 0
+	}
+	if l.events++; l.events > maxEvents || len(body) > maxEvent {
+		time.Sleep(time.Second) // slows down this link only
+		return
+	}
 	switch op {
 	case wire.EvHello:
 		var h wire.Hello

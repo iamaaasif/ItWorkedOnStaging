@@ -138,6 +138,23 @@ type strikes struct {
 func (t *throttle) wait(keys ...string) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.waiting(keys)
+}
+
+// take counts a try as wrong before it is looked at, and ok takes that back.
+// Otherwise many tries at the same moment would all get in before the first
+// one counts.
+func (t *throttle) take(keys ...string) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	d := t.waiting(keys)
+	if d <= 0 {
+		t.count(keys)
+	}
+	return d
+}
+
+func (t *throttle) waiting(keys []string) time.Duration {
 	var d time.Duration
 	for _, k := range keys {
 		if s := t.m[k]; s != nil {
@@ -150,6 +167,10 @@ func (t *throttle) wait(keys ...string) time.Duration {
 func (t *throttle) fail(keys ...string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.count(keys)
+}
+
+func (t *throttle) count(keys []string) {
 	if len(t.m) > 10000 {
 		for k, s := range t.m {
 			if time.Since(s.until) > time.Hour {
@@ -180,8 +201,10 @@ func (t *throttle) ok(keys ...string) {
 	}
 }
 
-func (p *Panel) throttled(keys ...string) error {
-	if d := p.tries.wait(keys...); d > 0 {
+func (p *Panel) throttled(keys ...string) error { return tooMany(p.tries.wait(keys...)) }
+
+func tooMany(d time.Duration) error {
+	if d > 0 {
 		return userErr(http.StatusTooManyRequests, fmt.Sprintf("Too many wrong tries. Try again in %d seconds.", int(d.Seconds())+1))
 	}
 	return nil
@@ -271,7 +294,7 @@ func (p *Panel) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	}
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	keys := []string{"ip:" + clientIP(r), "user:" + in.Email}
-	if err := p.throttled(keys...); err != nil {
+	if err := tooMany(p.tries.take(keys...)); err != nil {
 		return err
 	}
 	var id int64
@@ -288,7 +311,6 @@ func (p *Panel) handleLogin(w http.ResponseWriter, r *http.Request) error {
 		good = p.useCode(r.Context(), id, in.Code) == nil
 	}
 	if !good {
-		p.tries.fail(keys...)
 		p.audit(r.Context(), "unknown", clientIP(r), "login.failed", in.Email, "")
 		return userErr(http.StatusForbidden, "Email, password or 2FA code isn't right. Each code works once.")
 	}
@@ -367,11 +389,10 @@ func (p *Panel) handleElevate(w http.ResponseWriter, r *http.Request, s *session
 
 func (p *Panel) check2FA(r *http.Request, s *session, code string) error {
 	key := fmt.Sprintf("2fa:%d", s.ID)
-	if err := p.throttled(key); err != nil {
+	if err := tooMany(p.tries.take(key)); err != nil {
 		return err
 	}
 	if err := p.useCode(r.Context(), s.ID, code); err != nil {
-		p.tries.fail(key)
 		return err
 	}
 	p.tries.ok(key)
