@@ -581,8 +581,12 @@ func gitOf(dir string) (repo, branch string) {
 	if dir == "" {
 		return "", ""
 	}
+	git := gitDir(dir)
+	if git == "" {
+		return "", ""
+	}
 	in := false
-	for l := range strings.Lines(readFile(filepath.Join(dir, ".git/config"))) {
+	for l := range strings.Lines(readFile(filepath.Join(git, "config"))) {
 		l = strings.TrimSpace(l)
 		if strings.HasPrefix(l, "[") {
 			in = l == `[remote "origin"]`
@@ -594,7 +598,7 @@ func gitOf(dir string) (repo, branch string) {
 			}
 		}
 	}
-	branch, _ = strings.CutPrefix(strings.TrimSpace(readFile(filepath.Join(dir, ".git/HEAD"))), "ref: refs/heads/")
+	branch, _ = strings.CutPrefix(strings.TrimSpace(readFile(filepath.Join(git, "HEAD"))), "ref: refs/heads/")
 	if repo == "" {
 		branch = ""
 	}

@@ -329,6 +329,14 @@ func (p *Panel) agentEvent(id string, l *link, op string, body json.RawMessage) 
 		p.hub.series(id).add(m)
 		p.usage.add(id, m)
 		p.bus.publish("metrics", map[string]any{"id": id, "metrics": m})
+	case wire.EvUpdate:
+		var u wire.AppUpdate
+		if json.Unmarshal(body, &u) != nil {
+			return
+		}
+		if err := p.appUpdated(p.ctx, id, u); err != nil {
+			p.Log.Error("couldn't note an updated app", "err", err)
+		}
 	}
 }
 

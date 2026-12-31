@@ -125,7 +125,7 @@ func suggestUpdate(dir string) []string {
 	if dir == "" || dir == "/" {
 		return out
 	}
-	if exists(filepath.Join(dir, ".git")) {
+	if gitDir(dir) != "" {
 		out = append(out, "git pull --ff-only")
 	}
 	pkg := readFile(filepath.Join(dir, "package.json"))

@@ -91,7 +91,7 @@ function AlertForm({ now, discord, reload }: { now: Notify; discord: boolean; re
   const text = (k: 'discord' | 'host' | 'user' | 'pass' | 'from' | 'to', more = {}) => <input className="inp mono" autoComplete="off" spellCheck={false} value={f[k]} onChange={(e) => set({ ...f, [k]: e.target.value })} {...more} />
   return (
     <form className="pad col" style={{ maxWidth: 620 }} onSubmit={(e) => { e.preventDefault(); act.run(async () => { await api('PUT', '/alerts', { ...(mail ? f : { discord: f.discord, host: '', port: 0, user: '', pass: '', from: '', to: '' }), keepDiscord: keep, code }); toast('Saved.'); reload() }) }}>
-      <span className="mu">You hear about servers that go offline, sites that are down, full disks, failed deploys, backups and certificates, and again when they are fine.</span>
+      <span className="mu">You hear about servers that go offline, sites that are down, full disks, failed deploys, backups and certificates, and again when they are fine. You also get a message each time an app is updated: on App Platform, and under PM2 or systemd on your servers.</span>
       {discord && <Check on={keep} set={setKeep}>Keep sending to the Discord channel that is set now</Check>}
       {!(discord && keep) && <Field label="Discord webhook" hint="Channel settings, Integrations, Webhooks. Leave empty for none.">{text('discord', { type: 'password', placeholder: 'https://discord.com/api/webhooks/…' })}</Field>}
       <Check on={mail} set={setMail}>Send email</Check>

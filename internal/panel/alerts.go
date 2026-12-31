@@ -75,7 +75,11 @@ func (p *Panel) moreAlerts(ctx context.Context) ([]Alert, error) {
 		}
 	}
 	sites, err := p.checkAlerts(ctx)
-	return append(out, sites...), err
+	if err != nil {
+		return nil, err
+	}
+	updates, err := p.newsAlerts(ctx)
+	return append(append(out, sites...), updates...), err
 }
 
 func (p *Panel) allAlerts(ctx context.Context) ([]Alert, error) {
@@ -209,7 +213,7 @@ func (n notify) send(ctx context.Context, subject, text string) error {
 	defer cancel()
 	var errs []error
 	if n.Discord != "" {
-		if err := sendDiscord(ctx, n.Discord, "**"+subject+"**\n"+text); err != nil {
+		if err := sendDiscord(ctx, n.Discord, "**"+noMarkdown.Replace(subject)+"**\n"+noMarkdown.Replace(text)); err != nil {
 			errs = append(errs, fmt.Errorf("discord: %w", err))
 		}
 	}
@@ -220,6 +224,10 @@ func (n notify) send(ctx context.Context, subject, text string) error {
 	}
 	return errors.Join(errs...)
 }
+
+// Names and commit messages are somebody else's text. This keeps them from
+// becoming links with another address, or formatting.
+var noMarkdown = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]", "*", "\\*", "`", "\\`", "~", "\\~", "|", "\\|", "<", "\\<", ">", "\\>")
 
 func sendDiscord(ctx context.Context, hook, text string) error {
 	if r := []rune(text); len(r) > 1900 { // Discord takes 2000

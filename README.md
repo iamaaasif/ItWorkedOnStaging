@@ -18,7 +18,7 @@ An internal panel that manages many servers from one place. One Go binary serves
 - **Files:** browse, search, edit with syntax highlighting, upload files up to 10 GB, download folders as zip, unpack zips, see pictures. Values in `.env` files stay hidden. Deleted files wait 7 days in a trash. The rest of a server, and the inside of containers, can be [looked through and downloaded](#files-of-a-server).
 - **Uptime:** the panel opens your sites now and then and tells you when one stops answering. See [below](#uptime).
 - **DigitalOcean:** droplets, App Platform apps and managed databases. App Platform apps show their size and health, can be deployed, restarted and rolled back, with live logs and a console, and are never deleted. Clusters show which apps use them and the backups DigitalOcean keeps.
-- **Alerts** by Discord or email when a server goes offline, a site is down, a disk fills up, or a deploy, backup or certificate fails.
+- **Alerts** by Discord or email when a server goes offline, a site is down, a disk fills up, or a deploy, backup or certificate fails. Also a message each time [an app is updated](#messages-about-updates), however that was done.
 - **Two-step confirmation** with a 2FA code on every destructive action, and an audit log that can only be added to.
 
 Not built: deploy on push, a web terminal on servers, webmail, building Docker images, attaching a cluster to an App Platform app, moving existing sites or mailboxes into the panel, managed clusters other than MySQL and PostgreSQL, deleting snapshots, resizing droplets.
@@ -294,6 +294,16 @@ The Files tab of a server and of a Docker app looks through folders, shows text 
 - A folder download is made while it is sent and needs no space on the server. One runs at a time per server, up to 10 GB and 300,000 files. What had to be left out is listed in the zip.
 - Links are shown and not followed into other places by a download.
 - To change files, use the Files tab of an app that the panel made.
+
+## Messages about updates
+
+With Discord or email set up under Settings, you get a message each time an app is updated, for example by a push that a pipeline puts on the server. It has the branch, the first line of the commit message and its author where they are known. The activity log keeps it too, and the overview shows an update that went wrong for a day, or until the next one.
+
+- **On App Platform:** when a deploy goes live or fails. The panel asks DigitalOcean each minute, for which a token with `app:read` is enough. Restarts, scaling and maintenance aren't updates.
+- **On a server:** for apps under PM2 or systemd, also when the server is watch-only. The agent looks at the commit in the app's folder, or in one above it, every 20 seconds. It then waits for the app to run for a minute and says so, or says that it stopped or keeps restarting, and later that it runs again. If the app isn't restarted within 15 minutes, the message says that.
+- **Without Git,** such as where a pipeline copies the files, the agent goes by the size and time of the code files, so the message can't name a commit. Folders like `node_modules`, `uploads`, `data` and `logs` don't count.
+- In a Git copy only a new commit counts. A file that somebody edits on the server itself gives no message, so this is no protection against intruders.
+- Containers and PHP sites aren't covered.
 
 ## Uptime
 
