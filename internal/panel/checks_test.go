@@ -183,6 +183,9 @@ func (c *client) confirm(kind, target, typed string) {
 	if err := json.Unmarshal([]byte(c.want(200, "POST", "/api/confirm", map[string]string{"kind": kind, "target": target})), &v); err != nil || v.Token == "" {
 		c.Fatal("no token", err)
 	}
-	c.want(400, "POST", "/api/confirm/run", map[string]any{"token": v.Token, "typed": typed + "x"})
-	c.want(200, "POST", "/api/confirm/run", map[string]any{"token": v.Token, "typed": typed})
+	c.reuseCodes()
+	c.want(400, "POST", "/api/confirm/run", map[string]any{"token": v.Token, "typed": typed + "x", "code": c.code()})
+	c.want(403, "POST", "/api/confirm/run", map[string]any{"token": v.Token, "typed": typed})
+	c.want(403, "POST", "/api/confirm/run", map[string]any{"token": v.Token, "typed": typed, "code": "000000"})
+	c.want(200, "POST", "/api/confirm/run", map[string]any{"token": v.Token, "typed": typed, "code": c.code()})
 }

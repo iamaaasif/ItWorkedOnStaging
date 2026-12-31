@@ -272,7 +272,7 @@ func previewDatabaseRemove(p *Panel, ctx context.Context, target string) (*Previ
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Remove the database of " + a.Name, Type: d.Name, Verb: "Remove database", TwoFA: true,
+	pv := &Preview{Title: "Remove the database of " + a.Name, Type: d.Name, Verb: "Remove database",
 		Goes: []string{"The env vars " + strings.Join(dbKeys, ", ") + " of " + a.Name}}
 	if a.Spec.Kind == wire.KindWordPress {
 		pv.Block = "WordPress can't run without its database. Delete the app instead."

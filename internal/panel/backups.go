@@ -893,7 +893,7 @@ func previewBackupRestore(p *Panel, ctx context.Context, target string) (*Previe
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Restore " + a.Name, Type: a.Name, Verb: "Restore over the live app", TwoFA: true, Goes: []string{}}
+	pv := &Preview{Title: "Restore " + a.Name, Type: a.Name, Verb: "Restore over the live app", Goes: []string{}}
 	if a.Deleted != 0 {
 		pv.Block = a.Name + " is in the trash. Restore it from there first, or restore this backup as a copy."
 		return pv, nil
@@ -1098,7 +1098,7 @@ func previewBackupDelete(p *Panel, ctx context.Context, target string) (*Preview
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Delete a backup of " + pt.Name, Type: pt.Name, Verb: "Delete backup", TwoFA: true,
+	pv := &Preview{Title: "Delete a backup of " + pt.Name, Type: pt.Name, Verb: "Delete backup",
 		Goes: []string{fmt.Sprintf("The backup of %s from %s, in %s", pt.Name, when(pt.At), pt.Store)}, Notes: []string{"This can't be undone."}}
 	n := 0
 	if err := p.db.QueryRowContext(ctx, "SELECT count(*) FROM snapshots WHERE store_id=? AND folder=?", pt.StoreID, pt.folder).Scan(&n); err != nil {
@@ -1138,7 +1138,7 @@ func previewStoreRemove(p *Panel, ctx context.Context, target string) (*Preview,
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Disconnect " + st.Name, Type: st.Name, Verb: "Disconnect", TwoFA: true}
+	pv := &Preview{Title: "Disconnect " + st.Name, Type: st.Name, Verb: "Disconnect"}
 	plans, err := p.plans(ctx, "p.store_id=? AND p.kind<>'panel'", st.ID)
 	if err != nil {
 		return nil, err
@@ -1209,7 +1209,7 @@ func previewBoxRestore(p *Panel, ctx context.Context, target string) (*Preview, 
 	if err != nil {
 		return nil, err
 	}
-	return &Preview{Title: "Restore the mail of " + address, Type: address, Verb: "Restore mailbox", TwoFA: true,
+	return &Preview{Title: "Restore the mail of " + address, Type: address, Verb: "Restore mailbox",
 		Goes:  []string{"The mail in " + address + " as it is now, replaced by that of " + when(pt.At)},
 		Notes: []string{"The present mail goes to the server's trash for 7 days, so messages that came in since then can still be found there."}}, nil
 }

@@ -359,7 +359,7 @@ func previewEnvRestore(p *Panel, ctx context.Context, target string) (*Preview, 
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Restore the env vars of " + r.label, Type: r.label, Verb: "Restore env vars", TwoFA: true, Goes: []string{}, Notes: []string{}}
+	pv := &Preview{Title: "Restore the env vars of " + r.label, Type: r.label, Verb: "Restore env vars", Goes: []string{}, Notes: []string{}}
 	added, changed, removed := r.diff()
 	if len(added)+len(changed)+len(removed) == 0 {
 		pv.Block = "The env vars are the same as on " + when(r.at) + ". There is nothing to restore."

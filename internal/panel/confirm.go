@@ -22,9 +22,9 @@ import (
 //
 //  1. POST /api/confirm says exactly what would go and hands out a one-time
 //     token.
-//  2. POST /api/confirm/run needs that token, the typed name, and for risky
-//     actions a fresh 2FA code. It looks again first, and refuses if anything
-//     in the preview has changed.
+//  2. POST /api/confirm/run needs that token, the typed name and a fresh
+//     2FA code, whatever the action is. It looks again first, and refuses if
+//     anything in the preview has changed.
 //
 // There is no force flag. To add a destructive action, add it to destroyers.
 
@@ -35,7 +35,6 @@ type Preview struct {
 	Goes  []string `json:"goes"`  // what will be gone
 	Notes []string `json:"notes"` // what depends on it, and how to get it back
 	Type  string   `json:"type"`  // what the person has to type
-	TwoFA bool     `json:"twoFA"`
 	Verb  string   `json:"verb"`  // text of the last button
 	Block string   `json:"block"` // set when it can't be done at all
 }
@@ -152,10 +151,8 @@ func (p *Panel) handleConfirm(w http.ResponseWriter, r *http.Request, s *session
 	if subtle.ConstantTimeCompare([]byte(in.Typed), []byte(pv.Type)) != 1 {
 		return userErr(400, "The name doesn't match.")
 	}
-	if pv.TwoFA {
-		if err := p.check2FA(r, s, in.Code); err != nil {
-			return err
-		}
+	if err := p.check2FA(r, s, in.Code); err != nil {
+		return err
 	}
 	// Spend the token before doing anything. Two clicks can't run it twice.
 	res, err := p.db.ExecContext(r.Context(), "DELETE FROM confirms WHERE hash=?", h[:])
@@ -209,7 +206,7 @@ func previewAppDelete(p *Panel, ctx context.Context, target string) (*Preview, e
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Delete " + a.Name, Type: a.Name, Verb: "Move to trash", TwoFA: a.Environment == "production"}
+	pv := &Preview{Title: "Delete " + a.Name, Type: a.Name, Verb: "Move to trash"}
 	if a.Protected {
 		pv.Block = a.Name + " is protected. Remove the protection first."
 		return pv, nil
@@ -299,7 +296,7 @@ func previewAppUnprotect(p *Panel, ctx context.Context, target string) (*Preview
 	if err != nil {
 		return nil, err
 	}
-	return &Preview{Title: "Remove protection from " + a.Name, Type: a.Name, Verb: "Remove protection", TwoFA: true,
+	return &Preview{Title: "Remove protection from " + a.Name, Type: a.Name, Verb: "Remove protection",
 		Goes: []string{"The protected flag on " + a.Name}, Notes: []string{"Nothing is deleted now. Without the flag the app can be deleted, with its own confirmation."}}, nil
 }
 
@@ -370,7 +367,7 @@ func previewProductDelete(p *Panel, ctx context.Context, target string) (*Previe
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Delete " + v.Name, Type: v.Name, Verb: "Delete product", TwoFA: true}
+	pv := &Preview{Title: "Delete " + v.Name, Type: v.Name, Verb: "Delete product"}
 	var apps, vars int
 	if err := p.db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM apps WHERE product_id=?)+(SELECT count(*) FROM docker_apps WHERE product_id=?), (SELECT count(*) FROM env_vars WHERE product_id=? AND app_id=0)", id, id, id).Scan(&apps, &vars); err != nil {
 		return nil, err
@@ -396,7 +393,7 @@ func previewServerRemove(p *Panel, ctx context.Context, target string) (*Preview
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Detach " + sv.Name, Type: sv.Name, Verb: "Detach server", TwoFA: true}
+	pv := &Preview{Title: "Detach " + sv.Name, Type: sv.Name, Verb: "Detach server"}
 	switch {
 	case sv.Protected:
 		pv.Block = sv.Name + " is protected. Remove the protection first."
@@ -466,7 +463,7 @@ func previewServerUnprotect(p *Panel, ctx context.Context, target string) (*Prev
 	if err != nil {
 		return nil, err
 	}
-	return &Preview{Title: "Remove protection from " + sv.Name, Type: sv.Name, Verb: "Remove protection", TwoFA: true,
+	return &Preview{Title: "Remove protection from " + sv.Name, Type: sv.Name, Verb: "Remove protection",
 		Goes: []string{"The protected flag on " + sv.Name}, Notes: []string{"Nothing is deleted now. Without the flag the server can be detached, with its own confirmation."}}, nil
 }
 

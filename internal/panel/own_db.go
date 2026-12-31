@@ -150,7 +150,7 @@ func previewOwnRestore(p *Panel, ctx context.Context, target string) (*Preview, 
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Restore " + d.label(), Type: d.Name, Verb: "Restore over the live database", TwoFA: true,
+	pv := &Preview{Title: "Restore " + d.label(), Type: d.Name, Verb: "Restore over the live database",
 		Goes: []string{"Everything in " + d.Name + " as it is now, replaced by the backup of " + when(pt.At)},
 		Notes: []string{"A fresh backup is made first; if that fails, nothing changes.",
 			"What an app writes between that backup and the end of the restore is lost, so stop the app first if it is busy.", "The backup is loaded next to the live database before that is touched, so the server needs disk space for both."}}
@@ -296,7 +296,7 @@ func previewOwnSQL(p *Panel, ctx context.Context, target string) (*Preview, erro
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Change " + d.label(), Type: d.Name, Verb: "Run it", TwoFA: true,
+	pv := &Preview{Title: "Change " + d.label(), Type: d.Name, Verb: "Run it",
 		Notes: []string{"A fresh backup of the database is made first; if that fails, nothing is run.", "To undo it, restore that backup.", "The statement is kept in the activity log, so leave passwords out of it."}}
 	if st.Dangerous {
 		pv.Title, pv.Verb = "Dangerous: this removes or overwrites data of "+d.label(), "Run it anyway"
@@ -365,7 +365,7 @@ func previewOwnMongo(p *Panel, ctx context.Context, target string) (*Preview, er
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Change " + d.label(), Type: d.Name, Verb: "Run it", TwoFA: true,
+	pv := &Preview{Title: "Change " + d.label(), Type: d.Name, Verb: "Run it",
 		Notes: []string{"A fresh backup of the database is made first; if that fails, nothing is run.", "To undo it, restore that backup.", "The change is kept in the activity log, so leave passwords out of it."}}
 	if err := p.ownBlock(ctx, d, pv); err != nil || pv.Block != "" {
 		return pv, err

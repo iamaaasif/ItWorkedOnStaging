@@ -171,7 +171,7 @@ func previewManage(p *Panel, ctx context.Context, target string) (*Preview, erro
 	if err != nil {
 		return nil, err
 	}
-	pv := &Preview{Title: "Allow changes on " + sv.Name, Type: sv.Name, Verb: "Allow changes", TwoFA: true, Goes: []string{"The guarantee that the panel changes nothing on " + sv.Name}}
+	pv := &Preview{Title: "Allow changes on " + sv.Name, Type: sv.Name, Verb: "Allow changes", Goes: []string{"The guarantee that the panel changes nothing on " + sv.Name}}
 	if !sv.Hello.Supported {
 		pv.Block = "The panel can only change servers with Ubuntu 22.04 or 24.04. This one runs " + sv.Hello.OS + ", so it can only be watched."
 		return pv, nil

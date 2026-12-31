@@ -127,7 +127,7 @@ func previewSQL(p *Panel, ctx context.Context, target string) (*Preview, error) 
 	if err != nil {
 		return nil, userErr(400, sentence(err))
 	}
-	pv := &Preview{Title: "Change the database of " + a.Name, Type: d.Name, Verb: "Run it", TwoFA: true,
+	pv := &Preview{Title: "Change the database of " + a.Name, Type: d.Name, Verb: "Run it",
 		Notes: []string{"A fresh backup of the app is made first; if that fails, nothing is run.", "To undo it, restore that backup.", "The statement is kept in the activity log, so leave passwords out of it."}}
 	stores, err := p.stores(ctx)
 	if err != nil {
