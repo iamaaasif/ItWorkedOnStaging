@@ -153,7 +153,11 @@ func (a *Agent) tlsConfig() (*tls.Config, *x509.Certificate, error) {
 	if !pool.AppendCertsFromPEM(ca) {
 		return nil, nil, errors.New("ca.crt is damaged")
 	}
-	cert, err := tls.LoadX509KeyPair(a.file("agent.crt"), a.file("agent.key"))
+	// A renewed certificate has its key in the same file; see renew.
+	cert, err := tls.LoadX509KeyPair(a.file("agent.crt"), a.file("agent.crt"))
+	if err != nil {
+		cert, err = tls.LoadX509KeyPair(a.file("agent.crt"), a.file("agent.key"))
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -266,9 +270,11 @@ func (a *Agent) renew(ctx context.Context, tc *tls.Config, panel string) error {
 	if err := post(ctx, tc, "https://"+panel+"/renew", EnrollRequest{CSR: string(csr)}, &rep); err != nil {
 		return err
 	}
+	// Both in one file, so that losing power in between can't leave a pair that
+	// doesn't match. The second file is for an older agent.
 	return errors.Join(
-		writeAtomic(a.file("agent.key"), key, 0o600, 0, 0),
-		writeAtomic(a.file("agent.crt"), []byte(rep.Cert), 0o600, 0, 0))
+		writeAtomic(a.file("agent.crt"), append([]byte(rep.Cert), key...), 0o600, 0, 0),
+		writeAtomic(a.file("agent.key"), key, 0o600, 0, 0))
 }
 
 // into decodes a request body and passes it on.

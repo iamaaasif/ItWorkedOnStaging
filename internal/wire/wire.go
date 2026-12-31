@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -22,6 +23,7 @@ const (
 	chunkBuffer = 512
 	window      = 256 // chunks a sender may be ahead of its reader; less than chunkBuffer
 	ackEvery    = 64
+	maxQueued   = 64 << 20 // bytes of one answer that wait for a slow reader; a full window is half of that
 )
 
 // ErrClosed is returned by calls that were in flight when the link dropped.
@@ -50,6 +52,7 @@ type Handler func(ctx context.Context, op string, body json.RawMessage, emit fun
 type EventFunc func(op string, body json.RawMessage)
 
 type call struct {
+	queued atomic.Int64 // bytes in chunks
 	chunks chan json.RawMessage
 	done   chan frame
 	quit   chan struct{} // closed when the caller stops listening
@@ -119,6 +122,7 @@ func (p *Peer) Call(ctx context.Context, op string, in, out any, onChunk func(js
 	}
 	seen := 0
 	chunk := func(b json.RawMessage) {
+		c.queued.Add(-int64(len(b)))
 		if onChunk != nil {
 			onChunk(b)
 		}
@@ -223,8 +227,14 @@ func (p *Peer) Run(ctx context.Context) error {
 				continue
 			}
 			if f.Type == "res" {
-				c.done <- f
+				select {
+				case c.done <- f:
+				default: // it was answered already
+				}
 				continue
+			}
+			if c.queued.Add(int64(len(f.Body))) > maxQueued {
+				return errors.New("more output than was asked for")
 			}
 			select {
 			case c.chunks <- f.Body:
